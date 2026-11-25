@@ -16,6 +16,26 @@ reads the snapshot once and computes the skewers in tiles (`docs/performance.md`
 the summary statistics, the comparison with fake_spectra and the production runs and convergence studies build on it
 (see *Sibling repositories*).
 
+## Quick start
+
+After installing (below), run **`notebooks/00_quickstart.ipynb`** first: the package on one page, in about 20 seconds on
+a CPU. It sends a 16 × 16 lattice of straight skewers through the TNG50-4 snapshot at z = 3 with the stream pipeline
+and one curved skewer with the gather pipeline (Lyα and Si III 1206), and draws where the skewers run, one spectrum
+line by line, the whole lattice, and the curved skewer over the gas it crosses. It needs snapshot 25 of TNG50-4 in
+`$SKEWERJAX_DATA/TNG50-4/snapdir_025/` (*Data and paths*); without it, it says what is missing and runs on a small
+synthetic snapshot instead. The two calls at its heart:
+
+```python
+from skewerjax.core import LineBundle, SkewerBundle
+from skewerjax.simulations import ArepoHDF5Reader, stream
+
+reader = ArepoHDF5Reader("/path/to/TNG50-4", 25)  # a snapshot, read in place
+lines = LineBundle(["HI-LyA", "SiIII-1206"], ref_line_id="HI-LyA")
+lattice = SkewerBundle.axis_aligned(cofm, 2, L, 0.05, reader.header.cosmology(), a_ref=reader.header.a)  # along y
+tau = stream.snapshot_optical_depth(reader, lattice, v, lines)  # straight skewers: the stream pipeline
+tau_c = stream.snapshot_optical_depth(reader, curved, v_c, lines)  # any path: the gather pipeline
+```
+
 ## Installation
 
 Linux, Python 3.11, conda. From the repository root:
@@ -33,7 +53,7 @@ conda, in a Python 3.11 environment:
 ```bash
 pip install -e .                          # the package (JAX on the CPU)
 pip install -e ".[gpu]"                   # + the CUDA 12 build of JAX (NVIDIA GPUs)
-pip install -e ".[mpi]"                   # + mpi4py, for several processes (needs an MPI library: openmpi, a cluster's MPI)
+pip install -e ".[mpi]" openmpi           # + mpi4py and Open MPI from PyPI, for several processes (on a cluster: its own MPI)
 pip install -e ".[dev,notebooks]"         # + pytest, ruff, pre-commit, nbstripout; Jupyter
 ```
 
@@ -59,19 +79,41 @@ tau = stream.snapshot_optical_depth(reader, bundle, v, lines)  # rank 0: tau (N_
 ## How to verify
 
 Three kinds of check (`docs/testing.md` explains each test, its reference and tolerance, and how to run everything):
-`tests/check.py`, a 30-second smoke test of the install and the whole chain; the pytest suite (`tests/test_*.py`, 236
+`tests/check.py`, a 30-second smoke test of the install and the whole chain; the pytest suite (`tests/test_*.py`, 238
 tests), which checks every stage against closed forms, brute-force references and fake_spectra's rules, in float32
-and float64 (markers `slow`, `tng`: needs the TNG50-4 snapshots, `gpu`, `mpi`: 1, 2 and 4 MPI ranks on localhost);
-and `scripts/cluster/validate_parallel.py`, which checks the MPI settings across the nodes of a cluster.
+and float64 (markers `slow`, `tng`: needs the TNG50-4 snapshots, `gpu`, `mpi`: several MPI ranks on localhost); and
+`scripts/cluster/validate_parallel.py`, which checks the MPI settings across the nodes of a cluster.
 
 ```bash
 python tests/check.py                       # ~30 s: the install, a toy box through tau, one TNG50-4 skewer (skipped without the data)
 pytest                                      # the fast suite (~5 min on 32 cores); -m "slow or not slow": everything
 SKEWERJAX_PRECISION=float64 pytest          # the same in float64
 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false pytest -m gpu    # the GPU tests (MPI on the GPU included)
+pytest --figures                            # the same, saving the diagnostic figures in tests/_figures/<run>/
 sbatch scripts/cluster/slurm_mpi_cpu.sbatch # on a SLURM cluster: several CPU nodes against one process (no data needed)
-cd notebooks && for nb in *.ipynb; do jupyter nbconvert --to notebook --execute "$nb" --output-dir /tmp/sjx-core; done
 ```
+
+**Continuous integration.** On every push and pull request, GitHub Actions (`.github/workflows/ci.yml`) runs, on a
+clean runner without data or GPU, three jobs of a few minutes each: the pre-commit hooks on every file; `check.py` and
+the fast suite without data, GPU or MPI, in float32 and in float64; and the MPI checks on the CPU with 2 ranks on a toy
+snapshot, plus the cluster validation script with `--toy`. The diagnostic figures of the fast suite are kept as a
+downloadable artifact of each run. Everything that needs the TNG50-4 snapshots, a GPU or time (the slow and `tng`
+tests, the GPU and MPI-on-GPU tests, the cluster validation on TNG50-4, optionally every notebook) is in
+`.github/workflows/full.yml`, started by hand (Actions > *full checks* > Run workflow) on a self-hosted runner with the
+data and a GPU; pull requests never trigger it. The same checks locally, as CI runs them:
+
+```bash
+pip install -e ".[dev]" && pre-commit install        # once: the hooks then run on every commit
+pre-commit run --all-files                            # the lint job
+JAX_PLATFORMS=cpu SKEWERJAX_DATA=/nonexistent pytest -m "not slow and not tng and not gpu and not mpi"   # the tests job
+pytest -m "mpi and not tng and not gpu"               # the MPI job (needs pip install -e ".[mpi]" openmpi)
+```
+
+**Diagnostic figures.** `pytest --figures` (or `SKEWERJAX_TEST_FIGURES=1`) makes the physics tests (closed forms, the
+Voigt function and its integral, column sums, fake_spectra's rules, the routes and MPI ranks against one process) save
+a figure each: the result over the reference, the residual with the test's tolerance, and a title that states the
+agreement. They go to `tests/_figures/<date-time>_<precision>/<test file>/` (`tests/_figures/latest` points to the last
+run; the folder is ignored by git). Off by default; no test passes or fails differently with it.
 
 ## Documentation
 
@@ -84,11 +126,12 @@ cd notebooks && for nb in *.ipynb; do jupyter nbconvert --to notebook --execute 
 
 ## Notebooks
 
-Run from `notebooks/` with the kernel `sjx-core`. Runtimes measured headless on an i9-13900KF (32 threads), CPU.
+Run from `notebooks/` with the kernel `sjx-core`, starting with `00_quickstart`. Runtimes measured headless on an
+i9-13900KF (32 threads), CPU.
 
 | notebook | what it demonstrates | runtime | data | parent in SkewerJAX |
 |---|---|---:|---|---|
-| `00_quickstart` | the whole chain on a toy box: lines, cosmology, skewers, gas cells, τ and F | 40 s | — | 00_quickstart (steps 1–4) |
+| `00_quickstart` | the package on one page: a 16 × 16 lattice of TNG50-4 skewers (stream pipeline) and one curved skewer (gather pipeline), Lyα and Si III; where the skewers run, one spectrum, the whole lattice, the curved skewer over the gas | 20 s | TNG50-4 (else a synthetic snapshot) | 00_quickstart |
 | `01_lines` | the line table, `LineBundle`, line offsets | 3 s | — | 01_lines |
 | `02_cosmology` | a(x) along a photon path against closed forms | 5 s | — | 02_cosmology |
 | `03_skewers` | `SkewerBundle`: curved and straight paths, the periodic box, a(s) | 5 s | — | 03_skewers |
@@ -138,13 +181,15 @@ flowchart LR
 SkewerJAX-core/
   skewerjax/          the package (below)
   notebooks/          the notebooks 00-10 (outputs cleared; the table above)
-  tests/              check.py, the pytest suite, its helpers and the MPI tests' worker (docs/testing.md)
+  tests/              check.py, the pytest suite, its helpers, the MPI tests' worker and the diagnostic figures
+                      (pytest --figures: tests/_figures/, not versioned) (docs/testing.md)
   docs/               performance.md, precision.md, testing.md (the table above)
   scripts/cluster/    validate_parallel.py: the MPI settings across nodes against one process; job templates for
                       SLURM (CPU, GPU) and HTCondor (parallel universe, or one machine per ordinary job)
-  .github/workflows/  ci.yml: ruff, check.py and the fast tests without data, GPU or MPI, on every push
+  .github/workflows/  ci.yml: the hooks, check.py, the fast tests (float32, float64) and MPI on a toy snapshot, on
+                      every push; full.yml: data, GPU and slow tests, on demand on a self-hosted runner
   environment.yml     the conda environment sjx-core;  pyproject.toml: the package, its extras, ruff and pytest
-  .pre-commit-config.yaml   ruff and nbstripout before every commit (pre-commit install)
+  .pre-commit-config.yaml   ruff, nbstripout and file checks before every commit (pre-commit install)
 ```
 
 <!-- BEGIN tree -->

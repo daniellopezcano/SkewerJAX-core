@@ -1032,13 +1032,13 @@ def plot_tau_buildup(ax_gas, ax_tau, s_edges, s, n, v, tau_bins, *, colors=None,
     return cols
 
 
-# --------------------------------------------------------------------------- the quickstarts (notebooks 00 and 00b)
+# --------------------------------------------------------------------------- the quickstarts (a toy box; notebook 00)
 def plot_toy_box(
     cells, skewers, lines, v, F, stats=None, *, skewer: int = 0, axis: int = 1, ref_label: str = "Lya", figsize=None
 ):
-    """The quickstart's summary (notebook 00): (a) the comoving density of every species along one skewer (the deposited
-    column per unit length of each dual segment, ``core.deposit`` + ``core.segment_fields``), against its coordinate
-    ``axis``; (b) the flux of every line (``F``: (N_lines, N_sk, N_v)) and their product; with ``stats``, (c) k P1D / pi
+    """A toy box in one figure (SkewerJAX-stats, notebook 00_quickstart_statistics): (a) the comoving density of every
+    species along one skewer (the deposited column per unit length of each dual segment, ``core.deposit`` +
+    ``core.segment_fields``), against its coordinate ``axis``; (b) the flux of every line (``F``: (N_lines, N_sk, N_v)) and their product; with ``stats``, (c) k P1D / pi
     of the total overflux and of the reference line alone (``stats``: ``skewerjax_stats.OverfluxStatistics1D`` after
     ``compute_p1d``, labels ``ref_label``; SkewerJAX-stats, notebook 00_quickstart_statistics). ``figsize``: (22, 6)
     with ``stats``, (15, 6) without. Returns (fig, axs)."""
@@ -1091,6 +1091,164 @@ def _toy_box_p1d(ax, stats, lines, F, ref_label):
         label=r"Ly$\alpha$ alone",
     )
     ax.set(xlabel=r"$k$ [s/km]", ylabel=r"$k P_{\rm 1D}/\pi$", title=f"P1D over {np.shape(F)[1]} skewers")
+
+
+def _quickstart_line_label(line_id: str) -> str:
+    """'HI-LyA' -> 'Lyα', 'SiIII-1206' -> 'Si III 1206', ...: the names of the quickstart's legends."""
+    if line_id.startswith("HI-Ly"):
+        return {"A": r"Ly$\alpha$", "B": r"Ly$\beta$"}.get(line_id[5:], line_id)
+    ion, _, wl = line_id.partition("-")
+    k = next((i for i in range(1, len(ion)) if ion[i:].strip("IV") == ""), len(ion))
+    return f"{ion[:k]} {ion[k:]} {wl}".strip()
+
+
+def _flux_cmap():
+    """The theme's sequential map reversed for a transmission F: F = 1 (no absorption) in the background colour,
+    absorption in the strong colours."""
+    return plt.get_cmap(CMAPS["sequential"]).reversed()
+
+
+def plot_quickstart_box(proj, slab, cofm, box: float, *, row_z: float, thick: float, path=None, highlight=None, figsize=(22, 10)):
+    """The quickstart (notebook 00), where the skewers run: (a) the gas of the whole box projected along y
+    (``proj``: ``simulations.slab_projection`` along y), with the lattice of skewers along y as points where they cross
+    the plane (``cofm`` (N, 3) [cMpc]: x and z); (b) the gas of a thin slab |z - ``row_z``| < ``thick`` / 2 (``slab``,
+    along z), with the skewers of the lattice in it drawn along y and the curved ``path`` (M, 3) [cMpc], which lies in
+    the same slab. ``highlight``: the skewer drawn in the colour of Lyα, in both panels. Returns (fig, axs)."""
+    from matplotlib.lines import Line2D
+
+    cofm = np.asarray(cofm, dtype=float)
+    fig, axs = plt.subplots(1, 2, figsize=figsize, layout="constrained")
+    label = r"log$_{10}\ \Sigma_{\rm gas}$ [M$_\odot$ ckpc$^{-2}$]"
+    im = plot_slab(axs[0], proj, smooth=1.0, colorbar=False)
+    fig.colorbar(im, ax=axs[0], pad=0.01, fraction=0.046, label=label)
+    in_row = np.abs(cofm[:, 2] - row_z) < 0.5 * thick
+    axs[0].plot(cofm[:, 0], cofm[:, 2], "o", ms=5, color=FG, mec=BG, mew=0.8, ls="none")
+    axs[0].plot(cofm[in_row, 0], cofm[in_row, 2], "o", ms=11, mfc="none", mec=FG, mew=1.6, ls="none")
+    axs[0].set_title(f"the box along y, and the {len(cofm)} skewers along y", fontsize=FONT_MIN["title"])
+    im = plot_slab(axs[1], slab, smooth=1.0, colorbar=False)
+    fig.colorbar(im, ax=axs[1], pad=0.01, fraction=0.046, label=label)
+    for x in cofm[in_row, 0]:
+        axs[1].plot([x, x], [0.0, box], color=FG, lw=1.2, alpha=0.8)
+    handles = [Line2D([], [], color=FG, lw=1.6, label="skewers of the lattice (stream)")]
+    if highlight is not None:
+        c = ENTITY_COLORS["HI-LyA"]
+        axs[0].plot(cofm[highlight, 0], cofm[highlight, 2], "o", ms=12, color=c, mec=BG, mew=1.2)
+        if in_row[highlight]:
+            axs[1].plot([cofm[highlight, 0]] * 2, [0.0, box], color=c, lw=3.5)
+        handles.append(Line2D([], [], color=c, lw=3.5, label=f"skewer {highlight}"))
+    if path is not None:
+        p = np.asarray(path, dtype=float)
+        axs[1].plot(p[:, 0], p[:, 1], color=PALETTE["purple"], lw=4.0)
+        axs[1].plot(p[0, 0], p[0, 1], "o", ms=12, color=PALETTE["purple"], mec=BG, mew=1.2)
+        handles.append(Line2D([], [], color=PALETTE["purple"], lw=4.0, label="curved skewer (gather), from the dot"))
+    axs[1].set_title(f"the slab |z − {row_z:.1f}| < {thick / 2:g} cMpc, and the skewers in it", fontsize=FONT_MIN["title"])
+    for ax in axs:
+        ax.set(xlim=(0, box), ylim=(0, box))
+        ax.set_aspect("equal")
+    _legend(axs[1], handles=handles, loc="upper right", fontsize=FONT_MIN["legend"])
+    add_panel_letters(axs)
+    return fig, axs
+
+
+def plot_quickstart_spectrum(v, tau, line_ids, *, figsize=(22, 10)):
+    """The quickstart (notebook 00), one spectrum: (a) the optical depth tau of every line and their sum, (b) the
+    transmission F = exp(-tau) of every line and the total exp(-sum tau), on one velocity axis (``v`` (N,) [km/s], every
+    line on the axis of the first, ``line_frame="reference"``); ``tau`` (N_lines, N). Returns (fig, axs)."""
+    tau = np.atleast_2d(np.asarray(tau, dtype=float))
+    fig, axs = plt.subplots(2, 1, figsize=figsize, sharex=True, layout="constrained")
+    total = tau.sum(0)
+    under = dict(color=FG, lw=6.0, alpha=0.25, label="total")  # underneath: the lines stay visible where they make it
+    axs[0].plot(v, total, **under)
+    axs[1].plot(v, np.exp(-total), **under)
+    for j, lid in enumerate(line_ids):
+        c, (_, ls) = ENTITY_COLORS.get(lid, PALETTE_CYCLE[j]), LINE_STYLES.get(lid, ("o", "-"))
+        axs[0].plot(v, tau[j], color=c, ls=ls, lw=2.0, label=_quickstart_line_label(lid))
+        axs[1].plot(v, np.exp(-tau[j]), color=c, ls=ls, lw=2.0, label=_quickstart_line_label(lid))
+    pos = total[total > 0]
+    floor = max(0.03 * min(float(t.max()) for t in tau), 1e-8)  # the peak of every line shows
+    axs[0].set(yscale="log", ylabel=LABELS["tau"], ylim=(floor, 2.0 * float(pos.max()) if pos.size else 1.0))
+    axs[1].set(ylabel=LABELS["F"], xlabel=LABELS["v_ref"], ylim=(-0.03, 1.06), xlim=(float(v[0]), float(v[-1])))
+    _legend(axs[0], loc="lower right", ncol=len(line_ids) + 1, fontsize=FONT_MIN["legend"])
+    add_panel_letters(axs)
+    return fig, axs
+
+
+def plot_quickstart_lattice(v, F, line_ids, *, highlight=None, figsize=(22, 9)):
+    """The quickstart (notebook 00), the whole lattice: one image per line, the skewers (rows) against the velocity
+    (``v`` (N,) [km/s]; ``F`` (N_lines, N_sk, N)). A line whose mean transmission is above 0.9 (a weak metal line) is
+    drawn as its absorption 1 - F on a log scale, the others as F. ``highlight``: a skewer marked on the left edge.
+    Returns (fig, axs)."""
+    F = np.asarray(F, dtype=float)
+    n = len(line_ids)
+    fig, axs = plt.subplots(1, n, figsize=figsize, layout="constrained", squeeze=False)
+    axs = axs[0]
+    ext = (float(v[0]), float(v[-1]), -0.5, F.shape[1] - 0.5)
+    for j, (ax, lid) in enumerate(zip(axs, line_ids)):
+        name = _quickstart_line_label(lid)
+        if F[j].mean() > 0.9:
+            a = np.clip(1.0 - F[j], 1e-12, None)
+            norm = mpl.colors.LogNorm(1e-4, max(float(a.max()), 1e-3))  # from 1e-4: the far wings of strong absorbers stay out
+            im = ax.imshow(
+                a, aspect="auto", origin="lower", extent=ext, cmap=CMAPS["sequential"], norm=norm, interpolation="nearest"
+            )
+            fig.colorbar(im, ax=ax, pad=0.01, label=rf"absorption $1 - F$ of {name}")
+            ax.set_title(f"{name}: 1 − F (mean F = {F[j].mean():.4f})", fontsize=FONT_MIN["title"])
+        else:
+            im = ax.imshow(
+                F[j], aspect="auto", origin="lower", extent=ext, cmap=_flux_cmap(), vmin=0.0, vmax=1.0, interpolation="nearest"
+            )
+            fig.colorbar(im, ax=ax, pad=0.01, label=rf"$F$ of {name}")
+            ax.set_title(f"{name}: mean F = {F[j].mean():.3f}", fontsize=FONT_MIN["title"])
+        ax.set(xlabel=LABELS["v_ref"], ylabel="skewer" if j == 0 else "")
+        if highlight is not None:
+            ax.annotate(
+                "",
+                xy=(ext[0], highlight),
+                xytext=(ext[0] - 0.06 * (ext[1] - ext[0]), highlight),
+                arrowprops=dict(arrowstyle="->", color=ENTITY_COLORS["HI-LyA"], lw=2.5),
+                annotation_clip=False,
+            )
+    add_panel_letters(axs)
+    return fig, axs
+
+
+def plot_quickstart_curved(slab, path, v_path, v, tau, line_ids, *, box: float, figsize=(22, 10)):
+    """The quickstart (notebook 00), the curved skewer: (a) the gas of the slab it lies in (``slab``,
+    ``simulations.slab_projection`` along z) and the path (``path`` (M, 3) [cMpc]) coloured by the Lyα transmission at
+    the velocity of gas at rest at each of its points (``v_path`` (M,) [km/s], ``core.hubble_velocity``), so that every
+    absorber sits on the gas that makes it, up to the peculiar velocities; (b) F of every line along ``v`` (N,) [km/s]
+    (``tau`` (N_lines, N), each line on its own axis). Returns (fig, axs)."""
+    from matplotlib.collections import LineCollection
+
+    p = np.asarray(path, dtype=float)
+    tau = np.atleast_2d(np.asarray(tau, dtype=float))
+    F = np.exp(-tau)
+    fig = plt.figure(figsize=figsize, layout="constrained")
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.0, 1.25])
+    ax0, ax1 = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
+    im = plot_slab(ax0, slab, smooth=1.0, colorbar=False)
+    fig.colorbar(im, ax=ax0, pad=0.01, fraction=0.046, label=r"log$_{10}\ \Sigma_{\rm gas}$ [M$_\odot$ ckpc$^{-2}$]")
+    F_path = np.interp(np.asarray(v_path, dtype=float), v, F[0])
+    seg = np.stack([p[:-1, :2], p[1:, :2]], axis=1)
+    halo = LineCollection(seg, colors=FG, linewidths=9.0)
+    lc = LineCollection(seg, cmap=_flux_cmap(), norm=mpl.colors.Normalize(0.0, 1.0), linewidths=6.0)
+    lc.set_array(0.5 * (F_path[:-1] + F_path[1:]))
+    ax0.add_collection(halo)
+    ax0.add_collection(lc)
+    ax0.plot(p[0, 0], p[0, 1], "o", ms=14, color=FG, mec=BG, mew=1.5)
+    fig.colorbar(lc, ax=ax0, pad=0.01, location="bottom", label=r"Ly$\alpha$ $F$ at the velocity of each point")
+    ax0.set(xlim=(0, box), ylim=(0, box))
+    ax0.set_aspect("equal")
+    ax0.set_title("the curved skewer, coloured by its flux", fontsize=FONT_MIN["title"])
+    for j, lid in enumerate(line_ids):
+        c, (_, ls) = ENTITY_COLORS.get(lid, PALETTE_CYCLE[j]), LINE_STYLES.get(lid, ("o", "-"))
+        ax1.plot(v, F[j], color=c, ls=ls, lw=2.0, label=_quickstart_line_label(lid))
+    ax1.set(xlabel=LABELS["v_dagger"] + " (each line on its own axis)", ylabel=LABELS["F"], ylim=(-0.03, 1.06))
+    ax1.set_xlim(float(v[0]), float(v[-1]))
+    _legend(ax1, loc="lower left", fontsize=FONT_MIN["legend"])
+    ax1.set_title("its spectrum, from the dot (v = 0) to the far end", fontsize=FONT_MIN["title"])
+    add_panel_letters([ax0, ax1])
+    return fig, (ax0, ax1)
 
 
 def plot_slab_and_skewer(

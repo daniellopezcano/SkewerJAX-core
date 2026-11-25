@@ -7,7 +7,9 @@
   ``helpers.float64_only``, and ``helpers.tol`` gives a tolerance per precision;
 * the markers of ``pyproject.toml`` (``slow``, ``tng``, ``gpu``): the tests that need what this machine
   lacks are skipped with the reason (``MARKER_REQUIREMENTS``); ``slow`` tests are deselected by the default
-  ``-m "not slow"`` of ``pyproject.toml``.
+  ``-m "not slow"`` of ``pyproject.toml``;
+* ``--figures`` (or ``SKEWERJAX_TEST_FIGURES=1``): the physics tests save their diagnostic figures in
+  ``tests/_figures/<run>/`` (``diagnostic_figures``); off by default, and no test's outcome depends on it.
 """
 
 import logging
@@ -56,6 +58,29 @@ def skip_reason(marker_names) -> str:
         if name in MARKER_REQUIREMENTS and not MARKER_REQUIREMENTS[name][0]():
             return MARKER_REQUIREMENTS[name][1]
     return ""
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--figures",
+        action="store_true",
+        default=False,
+        help="save the diagnostic figures of the physics tests in tests/_figures/<run>/ (or SKEWERJAX_TEST_FIGURES=1)",
+    )
+
+
+def pytest_configure(config):
+    import diagnostic_figures
+
+    on = config.getoption("--figures") or diagnostic_figures.env_requests()
+    diagnostic_figures.configure(on, skewerjax.config.get_precision())
+
+
+def pytest_terminal_summary(terminalreporter):
+    import diagnostic_figures
+
+    for line in diagnostic_figures.summary():
+        terminalreporter.write_line(line)
 
 
 def pytest_collection_modifyitems(config, items):

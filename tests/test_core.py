@@ -54,6 +54,7 @@ from skewerjax.core import (
 from skewerjax.core import selection as sel
 from skewerjax.simulations import ToyBoxes
 
+import diagnostic_figures as figures
 from helpers import float64_only, raises, tol, uniform_skewer
 from helpers import raises as _raises
 
@@ -177,10 +178,20 @@ X_BACKWARD = np.linspace(0.0, -0.8 / H, 1000)  # towards the past
 @pytest.mark.parametrize("tolerances", ["default", "tight"])
 def test_pure_backgrounds_match_the_closed_forms(tolerances):
     kw, tol = ({}, 2e-3) if tolerances == "default" else (dict(rtol=1e-10, atol=1e-12), 1e-8)
-    for x in (X_FORWARD, X_BACKWARD):
-        a = np.asarray(PURE.solve_a_of_x(jnp.ones(3), jnp.asarray(x), **kw))
-        for i, name in enumerate(EXACT):
-            assert np.max(np.abs(a[i] / EXACT[name](x) - 1)) <= tol, (name, x[-1], tolerances)
+    fig = figures.curves(
+        f"a(x) of pure backgrounds, {tolerances} ODE tolerances",
+        "the closed form",
+        residual="ratio",
+        tol=tol,
+        xlabel="comoving distance x along the path [cMpc]",
+        ylabel="scale factor a",
+    )
+    with fig:
+        for x in (X_FORWARD, X_BACKWARD):
+            a = np.asarray(PURE.solve_a_of_x(jnp.ones(3), jnp.asarray(x), **kw))
+            for i, name in enumerate(EXACT):
+                fig.add(x, a[i], EXACT[name](x), label=f"{name}, {'future' if x[-1] > 0 else 'past'}")
+                assert np.max(np.abs(a[i] / EXACT[name](x) - 1)) <= tol, (name, x[-1], tolerances)
 
 
 def test_planck_background_is_monotonic_and_bracketed():
@@ -270,7 +281,17 @@ def _check_eds(ic, kind):
     sign = -1.0 if kind == "absorption" else 1.0
     exact = (np.sqrt(a0) + sign * 0.5 * phys.H0_over_c * d) ** 2
     a = np.asarray(sb.scale_factors)[0, 0]
-    np.testing.assert_allclose(a, exact, rtol=1e-6)
+    with figures.curves(
+        f"a(s) along a helix in Einstein-de Sitter (IC at index {ic}, {kind})",
+        "the closed form",
+        name=f"ic{ic}_{kind}",
+        residual="ratio",
+        tol=1e-6,
+        xlabel="s",
+        ylabel="scale factor a",
+    ) as fig:
+        fig.add(s, a, exact, label="a(s)")
+        np.testing.assert_allclose(a, exact, rtol=1e-6)
     np.testing.assert_allclose(np.asarray(sb.quadri_vectors)[0, 0, :, 0], a, rtol=0)
     np.testing.assert_allclose(np.asarray(sb.quadri_vectors)[0, 0, :, 1:], pts[0], rtol=0)
     # the photon travels towards the observer (absorption: away from the IC point's past), along the path or against it
@@ -486,9 +507,19 @@ def test_uniform_cells_column_and_species():
     t_b = compute_optical_depth(sb, v, lines, c, resolution_tolerance=None)
     t_p = compute_optical_depth(p, v, lines, resolution_tolerance=None)
     # the bundle route (crossings, float64 contributions) and the Pieces route: equal up to the policy's rounding
-    np.testing.assert_allclose(
-        np.asarray(t_b), np.asarray(t_p), rtol=0, atol=tol(1e-7, 2e-6) * float(np.max(t_p))
-    )  # the Simpson column int a^-2 ds vs a(s_p)^-2 l
+    with figures.curves(
+        "τ of uniform gas on a grid, from the bundle (crossings)",
+        "τ from the pieces",
+        residual="relative",
+        tol=tol(1e-7, 2e-6),
+        xlabel="v",
+        ylabel="tau",
+    ) as fig:
+        for j, ln in enumerate(lines.lines):
+            fig.add(v, np.asarray(t_b)[j, 0], np.asarray(t_p)[j, 0], label=f"{ln.id} skewer 0")
+        np.testing.assert_allclose(
+            np.asarray(t_b), np.asarray(t_p), rtol=0, atol=tol(1e-7, 2e-6) * float(np.max(t_p))
+        )  # the Simpson column int a^-2 ds vs a(s_p)^-2 l
 
 
 @float64_only

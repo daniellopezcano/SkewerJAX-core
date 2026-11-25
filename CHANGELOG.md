@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Continuous integration: `.github/workflows/ci.yml` (every push and pull request) runs the pre-commit hooks,
+  `tests/check.py`, the fast suite in float32 and float64 (a matrix) and an MPI job (2 ranks on a toy snapshot, and
+  `scripts/cluster/validate_parallel.py --toy`), and keeps the diagnostic figures as artifacts; `full.yml` (on demand
+  only, self-hosted runner with a GPU and the snapshots) runs the slow, TNG50-4, GPU and MPI tests, the cluster
+  validation on TNG50-4 and optionally the notebooks. Pre-commit: file checks (large files, YAML / TOML / JSON, end of
+  file, whitespace, shebangs, workflows' schema) besides ruff and nbstripout, with the package data excluded; ruff
+  v0.17.3 as in environment.yml. Data files and LICENSE are no longer executable; the scripts with a shebang are.
+- Tests: `pytest --figures` (or `SKEWERJAX_TEST_FIGURES=1`) saves diagnostic figures of the physics tests (result,
+  reference, residual, a takeaway title) in `tests/_figures/<run>/` (`tests/diagnostic_figures.py`; off by default, no
+  outcome depends on it). The MPI tests take a toy snapshot as well as TNG50-4
+  (`test_mpi_ranks_reproduce_one_process_on_a_toy_snapshot`, no data); their inputs are `helpers.mpi_inputs`; `mpirun`
+  is also found on `$PATH`.
+- Notebook 00_quickstart rewritten as the presentation of the package: a 16 x 16 lattice of TNG50-4 skewers by the
+  stream pipeline and a curved skewer by the gather pipeline, four figures (`plotting.plot_quickstart_box`,
+  `plot_quickstart_spectrum`, `plot_quickstart_lattice`, `plot_quickstart_curved`); a synthetic snapshot without the
+  data. README: a Quick start section, CI, pre-commit and the figures; docs/testing.md: the details.
 - Parallel settings: `skewerjax.config.configure_parallel(setting)` ("auto", the default and the earlier behaviour;
   "cpu"; "gpu"; "mpi-cpu"; "mpi-gpu"), also `$SKEWERJAX_PARALLEL`; `parallel_info`, `SETTINGS`; an opt-in persistent
   JAX compilation cache (`compilation_cache=`). New `skewerjax.simulations.distributed`: the stream route on MPI ranks

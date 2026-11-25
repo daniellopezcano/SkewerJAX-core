@@ -1,9 +1,10 @@
 """The parallel settings (``skewerjax.config.configure_parallel``) and the MPI route (``simulations.distributed``): the
 switch, the tiles' owners, the engine's window levels, a bundle's subset, a subset of the tiles, and the stream and
-gather routes with 1, 2 and 4 MPI ranks on localhost against one process (marker ``mpi``: needs ``mpi4py`` and
-``mpirun``; ``tng``: the TNG50-4 snapshot)."""
+gather routes with MPI ranks on localhost against one process (marker ``mpi``: needs ``mpi4py`` and ``mpirun``), on a
+toy snapshot written by the test (no data: the CI's MPI job) and on TNG50-4 (``tng``)."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +17,8 @@ from skewerjax.core import SkewerBundle
 from skewerjax.core import tau_engine as te
 from skewerjax.simulations import distributed
 
-from helpers import is_float32, raises
+import diagnostic_figures as figures
+from helpers import is_float32, mpi_inputs, mpi_reader, raises, toy_snapshot
 
 HERE = Path(__file__).parent
 
@@ -108,12 +110,19 @@ def test_a_subset_of_the_tiles_gives_their_rows():
     assert np.array_equal(part["tau"], full["tau"][:, sk])
 
 
+def _mpirun() -> str | None:
+    """The ``mpirun`` of this Python's environment (conda-forge's openmpi, or PyPI's ``openmpi`` in a venv), else the
+    one on ``$PATH`` (a system MPI that mpi4py was built against)."""
+    here = Path(sys.executable).parent / "mpirun"
+    return str(here) if here.exists() else shutil.which("mpirun")
+
+
 def _mpi_ready() -> bool:
     try:
         import mpi4py  # noqa: F401
     except ImportError:
         return False
-    return (Path(sys.executable).parent / "mpirun").exists()
+    return _mpirun() is not None
 
 
 # The GPU sums with atomics in no fixed order: the same code twice on one GPU differs by max |dF| 5.3e-6, rms 1.3e-8
@@ -123,69 +132,67 @@ def _mpi_ready() -> bool:
 GPU_SPREAD = dict(max_dF=1e-5, rms_dF=1e-7)
 
 
-def _mpi_case(tmp_path, setting: str, ranks, devices=None):
-    """Runs ``mpi_worker.py`` with ``setting`` on each number of ``ranks`` and compares its tau and F with one process
-    (on ``devices``) here; returns {ranks: (max |dF| stream, gather)}."""
-    from skewerjax.core import LineBundle
-    from skewerjax.simulations import ArepoHDF5Reader, stream
-    from skewerjax.simulations import modes as S
-    from skewerjax.utils.paths import snapshot_dir
+def _mpi_case(tmp_path, setting: str, ranks, devices=None, source: str = "tng"):
+    """Runs ``mpi_worker.py`` with ``setting`` on each number of ``ranks`` through ``source`` ("tng" or the folder of a
+    toy snapshot) and compares its tau and F with one process (on ``devices``) here; returns {ranks: (max |dF| stream,
+    gather)}."""
+    from skewerjax.simulations import stream
 
-    reader = ArepoHDF5Reader(snapshot_dir("TNG50-4"), 25)
-    H = reader.header
-    L = H.box_cMpc
-    lines = LineBundle(["HI-LyA", "SiIII-1206"], ref_line_id="HI-LyA")
-    n_v, dv = H.pixel_grid(4.0)
-    v = (np.arange(n_v) + 0.5) * dv
-    X, Z = S.nested_grid(8, L)
-    lat = SkewerBundle.axis_aligned(np.column_stack([X, 0 * X, Z]), S.AXIS, L, 0.1, H.cosmology(), a_ref=H.a)
-    d = np.array([1.0, 2.0, 2.0]) / 3.0
-    g = (np.arange(2) + 0.5) * L / 2
-    pts = np.array([[x, 0.0, z] for x in g for z in g])[:, None, :] + np.linspace(0, L, 300)[None, :, None] * d
-    obl = SkewerBundle(
-        spatial_points=pts, a0=H.a, x0=0.0, ICs_defined_at_index=0, ICs_at_emission_or_absorption="absorption",
-        cosmologies=H.cosmology(),
-    )  # fmt: skip
+    reader = mpi_reader(source)
+    lines, v, lat, obl = mpi_inputs(reader)
     run = lambda b, strat, **kw: np.asarray(
         stream.snapshot_optical_depth(reader, b, v, lines, strategy=strat, devices=devices, **kw)
     )
     ref = {"stream": run(lat, "stream", tile_size=16), "gather": run(obl, "gather")}
     F = lambda t: np.exp(-np.asarray(t, np.float64))
     env = {k: x for k, x in os.environ.items() if k not in ("JAX_PLATFORMS", "XLA_FLAGS", "SKEWERJAX_PARALLEL")}
-    mpirun = str(Path(sys.executable).parent / "mpirun")
+    f32 = is_float32()
+    gpu = setting == "mpi-gpu"
+    lim_max, lim_rms = (GPU_SPREAD["max_dF"], GPU_SPREAD["rms_dF"]) if f32 else (1e-12, 1e-12)
     out_d = {}
     for n in ranks:
         out = tmp_path / f"{setting}_n{n}"
-        cmd = [
-            mpirun,
-            "-n",
-            str(n),
-            "--oversubscribe",
-            "--bind-to",
-            "none",
-            sys.executable,
-            str(HERE / "mpi_worker.py"),
-            str(out),
-            setting,
-        ]
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=1200)
+        cmd = [_mpirun(), "-n", str(n), "--oversubscribe", "--bind-to", "none", sys.executable, str(HERE / "mpi_worker.py")]
+        r = subprocess.run(cmd + [str(out), setting, source], capture_output=True, text=True, env=env, timeout=1200)
         assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
         for k in range(n):
             assert (out / f"rank{k}.txt").read_text().startswith("ghost_ok True"), (n, k)
         tau = {name: np.load(out / f"{name}.npy") for name in ("stream", "gather")}
         dF = {name: np.abs(F(tau[name]) - F(ref[name])) for name in tau}
         out_d[n] = (dF["stream"].max(), dF["gather"].max())
-        f32 = is_float32()
-        if setting == "mpi-cpu":
-            assert np.array_equal(tau["stream"], ref["stream"]), n  # tau, hence F, bit for bit
-            assert np.array_equal(F(tau["stream"]), F(ref["stream"])), n
-            assert dF["gather"].max() <= (1e-6 if f32 else 1e-12), (n, dF["gather"].max())
-        else:
-            for name in tau:
-                lim_max, lim_rms = (GPU_SPREAD["max_dF"], GPU_SPREAD["rms_dF"]) if f32 else (1e-12, 1e-12)
-                rms = float(np.sqrt(np.mean(dF[name] ** 2)))
-                assert dF[name].max() <= lim_max and rms <= lim_rms, (n, name, dF[name].max(), rms)
+        where = "TNG50-4" if source == "tng" else "a toy snapshot"
+        ext = lambda t: dict(extent=(v[0], v[-1], -0.5, t.shape[1] - 0.5))
+        with figures.images(
+            f"F of {where} with {n} MPI rank{'s' * (n > 1)} ({setting})",
+            "one process",
+            result="MPI",
+            name=f"{setting}_{n}ranks",
+            tol=lim_max if gpu else None,
+            xlabel="v",
+            ylabel="skewer",
+            clabel="F",
+            cmap="flux",
+        ) as fig:
+            fig.add(F(tau["stream"][0]), F(ref["stream"][0]), label="Lyα, stream (8 x 8 lattice)", **ext(tau["stream"]))
+            fig.add(F(tau["gather"][0]), F(ref["gather"][0]), label="Lyα, gather (4 oblique)", **ext(tau["gather"]))
+            if not gpu:
+                assert np.array_equal(tau["stream"], ref["stream"]), n  # tau, hence F, bit for bit
+                assert np.array_equal(F(tau["stream"]), F(ref["stream"])), n
+                assert dF["gather"].max() <= (1e-6 if f32 else 1e-12), (n, dF["gather"].max())
+            else:
+                for name in tau:
+                    rms = float(np.sqrt(np.mean(dF[name] ** 2)))
+                    assert dF[name].max() <= lim_max and rms <= lim_rms, (n, name, dF[name].max(), rms)
     return out_d
+
+
+@pytest.mark.mpi
+@pytest.mark.skipif(not _mpi_ready(), reason="needs mpi4py and mpirun (the optional extra 'mpi')")
+def test_mpi_ranks_reproduce_one_process_on_a_toy_snapshot(tmp_path):
+    """The check below without data (the CI's MPI job): ``parallel="mpi-cpu"`` with 1 and 2 ranks on a toy snapshot
+    (``helpers.toy_snapshot``: the synthetic Arepo snapshot of ``scripts/cluster/validate_parallel.py``, 60,000 cells,
+    written here): the ghost layers, the stream route bit-identical and the gather route equal to rounding."""
+    _mpi_case(tmp_path, "mpi-cpu", (1, 2), source=str(toy_snapshot(tmp_path / "toy")))
 
 
 @pytest.mark.tng

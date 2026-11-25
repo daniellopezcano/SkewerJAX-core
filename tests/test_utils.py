@@ -324,6 +324,35 @@ def test_quickstart_and_tutorial_figures():
     assert [t.get_text() for a in ax2 for t in a.texts] == ["(a1)", "(a2)"]
 
 
+def test_quickstart_presentation_figures():
+    """The four figures of notebook 00 on synthetic inputs (the maps of ``slab_projection``, a lattice of spectra, a
+    curved path): they draw, keep the style's font floor, colour a weak line by its absorption, and name the lines."""
+    rng = np.random.default_rng(5)
+    box, n = 20.0, 32
+    slab = lambda axes: dict(sigma=10 ** rng.normal(4, 0.5, (n, n)), axes=axes, extent=[0, box, 0, box], n_cells=n * n)
+    g = (np.arange(4) + 0.5) * box / 4
+    X, Z = (a.ravel() for a in np.meshgrid(g, g, indexing="ij"))
+    cofm = np.column_stack([X, 0 * X, Z])
+    th = np.linspace(0.0, np.pi, 50)
+    arc = np.stack([box / 2 + 5 * np.cos(th), box / 2 + 5 * np.sin(th), np.full_like(th, g[1])], -1)
+    v = np.linspace(0.0, 2000.0, 300)
+    tau = np.stack([rng.lognormal(0.0, 1.5, (16, 300)), 1e-3 * rng.lognormal(0.0, 1.5, (16, 300))])
+    ids = ["HI-LyA", "SiIII-1206"]
+    fig, axs = pl.plot_quickstart_box(slab((1, 3)), slab((1, 2)), cofm, box, row_z=g[1], thick=1.0, path=arc, highlight=5)
+    _draw(fig)
+    assert len(axs[1].lines) >= 4 + 2  # the 4 skewers of the row, the highlighted one, the path
+    fig, axs = pl.plot_quickstart_spectrum(v, tau[:, 5], ids)
+    _draw(fig)
+    assert [t.get_text() for t in axs[0].get_legend().get_texts()] == ["total", r"Ly$\alpha$", "Si III 1206"]
+    fig, axs = pl.plot_quickstart_lattice(v, np.exp(-tau), ids, highlight=5)
+    _draw(fig)
+    assert axs[1].get_title().startswith("Si III 1206: 1 − F")  # the weak line as its absorption
+    fig, axs = pl.plot_quickstart_curved(slab((1, 2)), arc, np.linspace(0, 2000, 50), v, tau[:, 0], ids, box=box)
+    _draw(fig)
+    plt.close("all")
+    assert pl._quickstart_line_label("SiII-1193") == "Si II 1193" and pl._quickstart_line_label("CIV-1548") == "C IV 1548"
+
+
 def test_no_matplotlib_colour_map_anywhere_in_the_package():
     """Every colour map of the package is one of the theme's (``CMAPS``, Tol's maps): no string naming another one
     (``cmap="seismic"``, ``"viridis"``, ...) in any source file, default or call, so that none can come back unnoticed."""

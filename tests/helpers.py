@@ -165,3 +165,58 @@ def toy_tau(boxes, i, columns, points_per_cell: int, n_pix: int, *, fields=None,
         warnings=sorted({str(w.message) for w in caught}),
         fields=f,
     )
+
+
+# ---------------------------------------------------------------------- the MPI checks (test_parallel.py, mpi_worker.py)
+MPI_TOY_CELLS = 60_000  # the gas cells of the toy snapshot of the MPI checks (seconds per run on two cores)
+
+
+def toy_snapshot(root, n_cells: int = MPI_TOY_CELLS):
+    """Write the synthetic Arepo snapshot of ``scripts/cluster/validate_parallel.py`` (``write_toy_snapshot``: random
+    gas cells with plausible densities, temperatures, H I fractions and metals; deterministic) into ``root``
+    (``root/snapdir_000/``) and return ``root``: the input of the MPI checks without data."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "cluster" / "validate_parallel.py"
+    spec = importlib.util.spec_from_file_location("validate_parallel", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.write_toy_snapshot(Path(root), n_cells)
+    return Path(root)
+
+
+def mpi_reader(source: str):
+    """The snapshot of the MPI checks: "tng" (TNG50-4 snapshot 25 in ``$SKEWERJAX_DATA``) or the folder of a toy snapshot
+    (``toy_snapshot``, snapshot 0)."""
+    from skewerjax.simulations import ArepoHDF5Reader
+    from skewerjax.utils.paths import snapshot_dir
+
+    return ArepoHDF5Reader(snapshot_dir("TNG50-4"), 25) if source == "tng" else ArepoHDF5Reader(source, 0)
+
+
+def mpi_inputs(reader):
+    """The inputs of the MPI checks, the same in the test and in every rank: (lines, v, the 8 x 8 lattice along y for the
+    stream route, 4 oblique skewers for the gather route); Lya and Si III 1206 on 4 km/s pixels."""
+    from skewerjax.core import LineBundle, SkewerBundle
+    from skewerjax.simulations import modes as S
+
+    H = reader.header
+    L = H.box_cMpc
+    lines = LineBundle(["HI-LyA", "SiIII-1206"], ref_line_id="HI-LyA")
+    n_v, dv = H.pixel_grid(4.0)
+    v = (np.arange(n_v) + 0.5) * dv
+    X, Z = S.nested_grid(8, L)
+    lat = SkewerBundle.axis_aligned(np.column_stack([X, np.zeros_like(X), Z]), S.AXIS, L, 0.1, H.cosmology(), a_ref=H.a)
+    d = np.array([1.0, 2.0, 2.0]) / 3.0
+    g = (np.arange(2) + 0.5) * L / 2
+    pts = np.array([[x, 0.0, z] for x in g for z in g])[:, None, :] + np.linspace(0, L, 300)[None, :, None] * d
+    obl = SkewerBundle(
+        spatial_points=pts,
+        a0=H.a,
+        x0=0.0,
+        ICs_defined_at_index=0,
+        ICs_at_emission_or_absorption="absorption",
+        cosmologies=H.cosmology(),
+    )
+    return lines, v, lat, obl

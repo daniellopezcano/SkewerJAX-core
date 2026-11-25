@@ -1,15 +1,17 @@
-"""The worker of ``tests/test_parallel.py``, run by ``mpirun -n N python tests/mpi_worker.py OUT [SETTING]``: the stream
-and gather routes of ``snapshot_optical_depth(parallel=SETTING)`` (``"mpi-cpu"``, the default, or ``"mpi-gpu"``) on a
-small TNG50-4 lattice; rank 0 saves the two tau arrays
-in OUT (``stream.npy``, ``gather.npy``). Every rank also checks its ghost layer: the cells of each of its tiles are
-those of the one-process store (the same snapshot ids, in the same order); the result is ``ghost_ok`` in OUT's
-``rank<r>.txt``. The precision is ``$SKEWERJAX_PRECISION``, with ``jax_enable_x64`` on as in the test process."""
+"""The worker of ``tests/test_parallel.py``, run by ``mpirun -n N python tests/mpi_worker.py OUT [SETTING [SOURCE]]``: the
+stream and gather routes of ``snapshot_optical_depth(parallel=SETTING)`` (``"mpi-cpu"``, the default, or ``"mpi-gpu"``)
+on the inputs of ``helpers.mpi_inputs`` (an 8 x 8 lattice and 4 oblique skewers) through SOURCE: ``tng`` (the default:
+TNG50-4 snapshot 25) or the folder of a toy snapshot (``helpers.toy_snapshot``); rank 0 saves the two tau arrays in OUT
+(``stream.npy``, ``gather.npy``). Every rank also checks its ghost layer: the cells of each of its tiles are those of the
+one-process store (the same snapshot ids, in the same order); the result is ``ghost_ok`` in OUT's ``rank<r>.txt``. The
+precision is ``$SKEWERJAX_PRECISION``, with ``jax_enable_x64`` on as in the test process."""
 
 import os
 import sys
 
 out = sys.argv[1]
 setting = sys.argv[2] if len(sys.argv) > 2 else "mpi-cpu"
+source = sys.argv[3] if len(sys.argv) > 3 else "tng"
 if setting == "mpi-gpu":
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")  # several ranks may share one GPU (a test machine)
 from skewerjax import config  # noqa: E402
@@ -21,31 +23,14 @@ jax.config.update("jax_enable_x64", True)  # as the test process (conftest): its
 config.set_precision(os.environ.get("SKEWERJAX_PRECISION", "float32"))
 import numpy as np  # noqa: E402
 
-from skewerjax.core import LineBundle, SkewerBundle  # noqa: E402
 from skewerjax.core import crossings as cx  # noqa: E402
-from skewerjax.simulations import ArepoHDF5Reader, distributed, stream  # noqa: E402
-from skewerjax.simulations import modes as S  # noqa: E402
-from skewerjax.utils.paths import snapshot_dir  # noqa: E402
+from skewerjax.simulations import distributed, stream  # noqa: E402
 
-reader = ArepoHDF5Reader(snapshot_dir("TNG50-4"), 25)
-H = reader.header
-L = H.box_cMpc
-lines = LineBundle(["HI-LyA", "SiIII-1206"], ref_line_id="HI-LyA")
-n_v, dv = H.pixel_grid(4.0)
-v = (np.arange(n_v) + 0.5) * dv
-X, Z = S.nested_grid(8, L)
-lat = SkewerBundle.axis_aligned(np.column_stack([X, np.zeros_like(X), Z]), S.AXIS, L, 0.1, H.cosmology(), a_ref=H.a)
-d = np.array([1.0, 2.0, 2.0]) / 3.0
-g = (np.arange(2) + 0.5) * L / 2
-pts = np.array([[x, 0.0, z] for x in g for z in g])[:, None, :] + np.linspace(0, L, 300)[None, :, None] * d
-obl = SkewerBundle(
-    spatial_points=pts,
-    a0=H.a,
-    x0=0.0,
-    ICs_defined_at_index=0,
-    ICs_at_emission_or_absorption="absorption",
-    cosmologies=H.cosmology(),
-)
+from helpers import mpi_inputs, mpi_reader  # noqa: E402 (tests/ is this script's folder: on sys.path)
+
+reader = mpi_reader(source)
+L = reader.header.box_cMpc
+lines, v, lat, obl = mpi_inputs(reader)
 comm = distributed.world(setting)
 rank = comm.Get_rank()
 os.makedirs(out, exist_ok=True)

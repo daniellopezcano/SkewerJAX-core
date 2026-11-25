@@ -1,28 +1,107 @@
-# Lint and the fast tests on the CPU, without data, GPU or slow tests, on every push and pull request.
+# Continuous integration on every push and pull request, on a clean GitHub runner: no simulation snapshots, no GPU, a
+# few cores. Three jobs side by side, a few minutes each (docs/testing.md, "Continuous integration"):
+#
+#   lint   the pre-commit hooks on every file (ruff, nbstripout, YAML / TOML / JSON, end of file, large files, ...);
+#   tests  tests/check.py and the fast suite without data, GPU or MPI, in float32 and in float64 (a matrix); the
+#          diagnostic figures of the physics tests are kept as a downloadable artifact;
+#   mpi    the MPI checks on the CPU with 2 ranks on a toy snapshot written by the test (no data), and the cluster
+#          validation script (scripts/cluster/validate_parallel.py --toy) with 2 ranks.
+#
+# The checks that need the TNG50-4 snapshots, a GPU or time are in full.yml, run on demand only.
 name: ci
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: # a newer push to the same branch cancels the run in progress
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAX_PLATFORMS: cpu
+  SKEWERJAX_DATA: /nonexistent # no snapshots on the runner: the tng tests skip, and so does check.py's TNG step
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Install pre-commit
+        run: pip install pre-commit==4.7.0
+      - name: Pre-commit hooks on every file
+        run: pre-commit run --all-files --show-diff-on-failure
+
+  tests:
+    name: tests (${{ matrix.precision }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        precision: [float32, float64]
     env:
-      JAX_PLATFORMS: cpu
+      SKEWERJAX_PRECISION: ${{ matrix.precision }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-      - name: Lint
-        run: ruff check .
-      - name: Quick check (the TNG50-4 step skips without the data)
+        run: pip install -e ".[dev]"
+      - name: Quick check (tests/check.py; its TNG step skips without the data)
+        if: matrix.precision == 'float32'
         run: python tests/check.py
-      - name: Fast tests
-        run: pytest -m "not slow and not tng and not gpu"
+      - name: Fast tests (no slow, data, GPU or MPI), with the diagnostic figures
+        run: pytest -m "not slow and not tng and not gpu and not mpi" --figures -rs --durations=10
+      - name: Keep the diagnostic figures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-figures-${{ matrix.precision }}
+          path: tests/_figures/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  mpi:
+    name: mpi (CPU, 2 ranks, toy input)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install (with mpi4py and Open MPI from PyPI, the versions of environment.yml)
+        run: pip install -e ".[dev,mpi]" "openmpi==5.0.11"
+      - name: MPI tests on a toy snapshot (1 and 2 ranks against one process)
+        run: pytest -m "mpi and not tng and not gpu" --figures -rs --durations=5
+      - name: Cluster validation script, 2 ranks, toy snapshot
+        run: mpirun -n 2 --oversubscribe python scripts/cluster/validate_parallel.py --setting mpi-cpu --toy --json sjx-validate-ci.json
+      - name: Keep the figures and the validation record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpi-figures-and-record
+          path: |
+            tests/_figures/
+            sjx-validate-ci.json
+          if-no-files-found: ignore
+          retention-days: 14

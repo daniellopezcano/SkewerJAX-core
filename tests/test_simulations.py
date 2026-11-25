@@ -54,6 +54,7 @@ from skewerjax.simulations import modes as S
 from skewerjax.simulations.snapshot_cells import GAS_SPECIES
 from skewerjax.utils.paths import snapshot_dir
 
+import diagnostic_figures as figures
 from helpers import SKEWER_SETS, float64_only, tol, toy_tau
 
 
@@ -102,7 +103,17 @@ def test_grid_cells_reproduce_n_bar_one_plus_delta():
     c = grf_cells(delta, grf, {"HI": 3e-12, "SiIII": 0.5}, temperature=lambda x: 1e4 + x[:, 0], velocity=(1.0, 2.0, 3.0))
     assert c.grid == grf.shape and len(c) == 16**3 and c.box == 20.0
     n = np.asarray(c.species["HI"]["number_density"]).reshape(grf.shape)
-    np.testing.assert_allclose(n, 3e-12 * (1.0 + delta), rtol=1e-12)
+    with figures.images(
+        "H I density of the grid cells of a Gaussian random field",
+        "n̄ (1 + δ)",
+        residual="ratio",
+        tol=1e-12,
+        xlabel="z cell",
+        ylabel="y cell",
+        clabel="n_HI [cm^-3]",
+    ) as fig:
+        fig.add(n[8], 3e-12 * (1.0 + delta[8]), label="the slice x = 8 cells")
+        np.testing.assert_allclose(n, 3e-12 * (1.0 + delta), rtol=1e-12)
     np.testing.assert_allclose(n.mean(), 3e-12, rtol=1e-12)  # the k = 0 mode of delta is zero
     pos = np.asarray(c.positions).reshape(grf.shape + (3,))
     np.testing.assert_allclose(pos[:, 0, 0, 0], grf.x_grid()[0])  # generators = nodes, in C order
@@ -1128,7 +1139,20 @@ def test_the_two_routes_agree():
         t_g, i_g = snapshot_optical_depth(reader, b, v, LINES, strategy="gather", physics=S.DEFAULT_CELLS, return_info=True)
         assert i_s["strategy"] == "stream" and i_g["strategy"] == "gather"
         dF = np.exp(-np.asarray(t_s, np.float64)) - np.exp(-np.asarray(t_g, np.float64))
-        assert np.max(np.abs(dF)) < tol(1e-5, 2e-5)
+        with figures.images(
+            f"TNG50-4 flux of the stream route, a point every {kms:g} km/s",
+            "the gather route",
+            name=f"{kms:g}kms",
+            tol=tol(1e-5, 2e-5),
+            xlabel="v",
+            ylabel="skewer",
+            clabel="F",
+            cmap="flux",
+            extent=(v[0], v[-1], -0.5, dF.shape[1] - 0.5),
+        ) as fig:
+            for j, ln in enumerate(LINES.lines):
+                fig.add(np.exp(-np.asarray(t_s[j], np.float64)), np.exp(-np.asarray(t_g[j], np.float64)), label=ln.id)
+            assert np.max(np.abs(dF)) < tol(1e-5, 2e-5)
         rms[kms] = float(np.sqrt(np.mean(dF[0] ** 2)))
     assert rms[1.0] < rms[20.0] < 2e-6  # converging with finer sampling (measured: 6e-7 at 20 km/s, 2e-7 at 1 km/s)
 

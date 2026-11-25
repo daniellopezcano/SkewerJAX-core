@@ -89,7 +89,7 @@ ignore = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["skewerjax"]
-known-local-folder = ["helpers", "conftest"]
+known-local-folder = ["helpers", "conftest", "diagnostic_figures", "analytic_cases", "markdown_math"]
 
 [tool.ruff.format]
 quote-style = "double"

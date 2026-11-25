@@ -36,6 +36,7 @@ from skewerjax.core.line_profiles import B2_RATIOS
 from skewerjax.simulations import ArepoHDF5Reader, select_cells_in_region, select_cells_near_paths
 from skewerjax.simulations.selection import _PathDistanceGrid, _prefilter
 
+import diagnostic_figures as figures
 from helpers import float64_only, raises, tol
 from helpers import uniform_skewer as uniform
 
@@ -360,7 +361,16 @@ def test_cell_crossings_conserve_the_column():
     n = np.random.default_rng(2).lognormal(size=len(g))
     col_seg = seg.column_lengths(n).sum(-1)
     col_cr = (np.where(cr.cell >= 0, n[np.maximum(cr.cell, 0)], 0.0) * cr.length).sum(-1)
-    np.testing.assert_allclose(col_cr, col_seg, rtol=1e-12)
+    with figures.curves(
+        "The column of every skewer summed over its cell crossings",
+        "the sum over its dual segments",
+        residual="ratio",
+        tol=1e-12,
+        xlabel="skewer",
+        ylabel="column Σ n l (lognormal n per cell)",
+    ) as fig:
+        fig.add(np.arange(col_cr.size), col_cr, col_seg, label="columns", points=True)
+        np.testing.assert_allclose(col_cr, col_seg, rtol=1e-12)
     assert np.all(cr.n_crossings <= (seg.cell >= 0).sum((-1, -2)))
     # consecutive crossings hold different cells
     for k in range(cr.cell.shape[0]):
@@ -561,7 +571,11 @@ def test_chord_weight_is_seven_eighths_of_the_column():
     t_full = compute_optical_depth(full, v, LYA_2, resolution_tolerance=None, velocity_period=V_MAX)
     t_low = compute_optical_depth(low, v, LYA_2, resolution_tolerance=None, velocity_period=V_MAX)
     # linear in the amplitudes, up to the windows they select (the wing tolerance, 1e-9 of tau)
-    np.testing.assert_allclose(np.asarray(t_low), 7 / 8 * np.asarray(t_full), rtol=tol(1e-7, 2e-6), atol=1e-8)
+    with figures.curves(
+        "τ with fake_spectra's chord weight 1/8", "7/8 of τ with the full chords", residual="relative", xlabel="v", ylabel="tau"
+    ) as fig:
+        fig.add(v, np.asarray(t_low)[0, 0], 7 / 8 * np.asarray(t_full)[0, 0], label="HI-LyA skewer 0")
+        np.testing.assert_allclose(np.asarray(t_low), 7 / 8 * np.asarray(t_full), rtol=tol(1e-7, 2e-6), atol=1e-8)
     exact = cell_pieces(gas, LYA_2, points=pts, frame=frame(), a_data=A, deposition="tophat")
     col = lambda p: float((np.asarray(p.number_density[0]) * np.asarray(p.length_m)).sum())
     np.testing.assert_allclose(col(full), col(exact), rtol=1e-2)  # the same chords; the seam and the touch rule at most differ
@@ -634,7 +648,15 @@ def test_pixel_average_reproduces_the_trapezoid():
                 compute_optical_depth(one, (v[:, None] + off).ravel(), SI3, velocity_period=V_MAX, resolution_tolerance=None)
             )
             expected += (t[0, 0].reshape(nbins, off.size) * w).sum(-1)
-        np.testing.assert_allclose(got, expected, rtol=tol(1e-9, 2e-6), atol=tol(1e-8, 1e-7))  # the windows' wing tolerance
+        with figures.curves(
+            f"Si III τ averaged over {dv:.1f} km/s pixels",
+            "fake_spectra's trapezoid, cell by cell",
+            name=f"{nbins}_pixels",
+            xlabel="v",
+            ylabel="tau",
+        ) as fig:
+            fig.add(v, got, expected, label="SiIII-1206")
+            np.testing.assert_allclose(got, expected, rtol=tol(1e-9, 2e-6), atol=tol(1e-8, 1e-7))  # the windows' wing tolerance
         if nbins == 1026:  # dv = 1.5 km/s: narrow cells only; the wider ones stay at the centre
             centre = np.asarray(compute_optical_depth(p, v, SI3, velocity_period=V_MAX, resolution_tolerance=None))[0, 0]
             assert np.abs(got - centre).max() > 0.0

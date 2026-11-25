@@ -10,7 +10,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from analytic_cases import radiation_natural, radiation_thermal, static_natural, static_thermal
 from scipy.integrate import quad
 from scipy.special import wofz
 
@@ -42,6 +41,8 @@ from skewerjax.core.line_profiles import PROFILE_MODES, line_profiles, voigt_lin
 from skewerjax.core.voigt import harris_H, harris_H4
 from skewerjax.simulations import PowerLawGRF, interpolate_periodic
 
+import diagnostic_figures as figures
+from analytic_cases import LINES3, NULL3, radiation_natural, radiation_thermal, static_natural, static_thermal
 from helpers import float64_only, raises, ramp_pieces, tol
 from helpers import uniform_skewer as uniform
 
@@ -172,9 +173,15 @@ def _max_dF(tau, ref):
 
 
 def test_static_gas_matches_the_closed_forms():
-    for case in (static_natural, static_thermal):
-        _, tau, ref = case()
-        assert _max_dF(tau, ref) <= 1e-6, case.__name__  # over 3 lines
+    for case, what, lb in ((static_natural, "T = 0: Lorentzians", LINES3), (static_thermal, "A21 = 0: Gaussians", NULL3)):
+        v, tau, ref = case()
+        with figures.curves(
+            f"F of static uniform gas ({what})", "the closed form", name=case.__name__, tol=1e-6, xlabel="v", ylabel="F"
+        ) as fig:
+            k = np.asarray(tau).shape[1] // 2  # the middle skewer of the plane
+            for j, ln in enumerate(lb.lines):
+                fig.add(v, np.exp(-np.asarray(tau)[j, k]), np.exp(-np.asarray(ref)[j, k]), label=ln.id)
+            assert _max_dF(tau, ref) <= 1e-6, case.__name__  # over 3 lines
 
 
 def test_radiation_domination_natural_lines_are_flagged():
@@ -199,6 +206,18 @@ def test_radiation_domination_thermal_converges():
     thermal lines to float32 rounding); the midpoint sum over dual-segment pieces converges at second order: the error
     falls ~N^-2 when the points double (from 84 points on)."""
     errs = _thermal_errors((84, 168))
+    if figures.enabled():
+        v, t, r = radiation_thermal(84)
+        with figures.curves(
+            "F of hot gas in a radiation-dominated universe (84 points)",
+            "the closed form",
+            tol=tol(1e-6, 3e-5),
+            xlabel="v",
+            ylabel="F",
+        ) as fig:
+            for j, ln in enumerate(NULL3.lines):
+                for k in range(np.asarray(t).shape[1]):
+                    fig.add(v, np.exp(-np.asarray(t)[j, k]), np.exp(-np.asarray(r)[j, k]), label=f"{ln.id} skewer {k}")
     assert float(errs.max()) <= tol(1e-6, 3e-5), errs  # the linear weight of each crossing: O((W g)^2) in float64
     errs = _thermal_errors((84, 168), **MIDPOINT)
     assert float(np.min(errs[:-1] / errs[1:])) > 2.5, errs
@@ -395,17 +414,22 @@ def test_exojax_and_convolution_against_wofz():
     worst = {"ExoJAX": 0.0, "convolution": 0.0, "unresolved": 0.0}
     dx_fine = float(X[1] - X[0]) / 4
     xn = np.asarray(X)
+    fig = figures.curves(
+        "The Voigt function of ExoJAX", "SciPy's wofz", residual="ratio", tol=1e-4, xlabel="x", ylabel="V(x; σ, γ)", logy=True
+    )
     for s, g in PAIRS:
         ref = V.voigt_scipy(xn, np.asarray(s), np.asarray(g))
         core = ref > 1e-3 * ref.max()  # the line, not the far wings
         got = np.asarray(V.voigt_exojax(X, jnp.asarray(s), jnp.asarray(g)))
+        fig.add(xn, got, ref, mask=core, label=f"σ = {s:g}, γ = {g:g}")
         worst["ExoJAX"] = max(worst["ExoJAX"], float(np.max(np.abs(got[core] / ref[core] - 1))))
         if g <= 1.0:  # the FFT convolution truncates the Lorentzian at the grid ends: compare |x| < 10 only
             got = np.asarray(V.voigt_convolution(X, jnp.asarray(s), jnp.asarray(g), oversample=4))
             mid = core & (np.abs(xn) < 10)
             key = "convolution" if g >= 2 * dx_fine else "unresolved"  # it needs a grid that resolves gamma
             worst[key] = max(worst[key], float(np.max(np.abs(got[mid] / ref[mid] - 1))))
-    assert worst["ExoJAX"] <= 1e-4, worst
+    with fig:
+        assert worst["ExoJAX"] <= 1e-4, worst
     assert worst["convolution"] <= 1e-10, worst  # oversample 4, gamma resolved
     assert worst["unresolved"] > 1e-3, worst  # the documented resolution requirement
 
@@ -482,9 +506,21 @@ def test_fourth_order_against_wofz():
     """``harris_H4`` (a <= 0.05) and the tiers of ``voigt_harris``: the first order below a = 1e-3, the fourth up to
     0.05, the exact function beyond, each within its stated accuracy of SciPy's wofz over u in [0, 5000]."""
     u = np.concatenate([np.linspace(0.0, 12.0, 4801), np.geomspace(12.0, 5000.0, 600)])
-    for a, tol4 in ((1.5e-3, 1e-7), (1e-2, 1e-7), (3e-2, 1e-7), (5e-2, 6e-7)):
-        r = np.abs(np.asarray(V.harris_H4(jnp.asarray(u), a)) / H_exact(u, a) - 1)
-        assert r.max() < tol4, (a, r.max())
+    with figures.curves(
+        "Harris' fourth-order expansion H4(u, a)",
+        "wofz",
+        residual="ratio",
+        xlabel="u",
+        ylabel="H(u, a)",
+        logx=True,
+        logy=True,
+        symlog_residual=1e-9,
+    ) as fig:
+        for a, tol4 in ((1.5e-3, 1e-7), (1e-2, 1e-7), (3e-2, 1e-7), (5e-2, 6e-7)):
+            H4 = np.asarray(V.harris_H4(jnp.asarray(u), a))
+            fig.add(u[1:], H4[1:], H_exact(u, a)[1:], tol=tol4, label=f"a = {a:g}")
+            r = np.abs(H4 / H_exact(u, a) - 1)
+            assert r.max() < tol4, (a, r.max())
     x = jnp.asarray(u * np.sqrt(2.0))  # sigma = 1
     for a, tol_ in ((1e-4, 1e-5), (5e-3, 1e-7), (0.2, 2e-6)):
         got = np.asarray(V.voigt_harris(x, 1.0, a * np.sqrt(2.0)))
@@ -497,7 +533,15 @@ def test_matches_fake_spectra_table():
     """The same table as fastvoigt.h: H1(u_i) = 2 u_i Im w(u_i) - 2/sqrt(pi) at u_i = i 6/1024."""
     u = V._HARRIS_U
     h1_ref = 2 * u * np.imag(wofz(u)) - 2 / np.sqrt(np.pi)
-    assert np.abs(V._HARRIS_H1 - h1_ref).max() < 1e-14
+    with figures.curves(
+        "SkewerJAX's table of H1 (fake_spectra's fastvoigt.h)",
+        "2u Im w(u) - 2/sqrt(π) from wofz",
+        tol=1e-14,
+        xlabel="u",
+        ylabel="H1(u)",
+    ) as fig:
+        fig.add(u, V._HARRIS_H1, h1_ref, label="H1")
+        assert np.abs(V._HARRIS_H1 - h1_ref).max() < 1e-14
 
 
 def test_fallback_and_shapes():
@@ -574,16 +618,28 @@ def test_integrated_profile_against_quadrature():
     """<H> over an interval = the quadrature of Harris' expansion (exactly the function integrated: 1e-9) and of wofz
     (Harris' own truncation: 1e-6 at a = 1e-3, 2e-7 at a = 0.05)."""
     rng = np.random.default_rng(1)
-    for a, fourth, tol_wofz in ((1e-4, False, 2e-8), (1e-3, False, 1.1e-6), (1e-2, True, 5e-8), (0.05, True, 3e-7)):
-        Hh = (lambda t: float(harris_H4(jnp.asarray(t), a))) if fourth else (lambda t: float(harris_H(jnp.asarray(t), a)))
-        for _ in range(40):
-            c, h = rng.uniform(-12, 12), 10 ** rng.uniform(-3, 1.2)
-            got = float(vi.harris_mean(jnp.asarray(c - h), jnp.asarray(c + h), jnp.asarray(a), fourth=fourth))
-            pts = [0.0] if c - h < 0 < c + h else None
-            ref_h = quad(Hh, c - h, c + h, epsabs=1e-14, epsrel=1e-12, limit=400, points=pts)[0] / (2 * h)
-            ref_w = quad(lambda t: _H(t, a), c - h, c + h, epsabs=1e-14, epsrel=1e-12, limit=400, points=pts)[0] / (2 * h)
-            assert abs(got - ref_h) < 2e-8, (a, c, h)
-            assert abs(got - ref_w) < tol_wofz, (a, c, h)
+    fig = figures.curves(
+        "The mean of H over an interval (the integrated profile)",
+        "the quadrature of wofz",
+        xlabel="interval centre c (half-width h from 1e-3 to 16)",
+        ylabel="<H> over [c - h, c + h]",
+        logy=True,
+    )
+    with fig:
+        for a, fourth, tol_wofz in ((1e-4, False, 2e-8), (1e-3, False, 1.1e-6), (1e-2, True, 5e-8), (0.05, True, 3e-7)):
+            Hh = (lambda t: float(harris_H4(jnp.asarray(t), a))) if fourth else (lambda t: float(harris_H(jnp.asarray(t), a)))
+            rec = []
+            for _ in range(40):
+                c, h = rng.uniform(-12, 12), 10 ** rng.uniform(-3, 1.2)
+                got = float(vi.harris_mean(jnp.asarray(c - h), jnp.asarray(c + h), jnp.asarray(a), fourth=fourth))
+                pts = [0.0] if c - h < 0 < c + h else None
+                ref_h = quad(Hh, c - h, c + h, epsabs=1e-14, epsrel=1e-12, limit=400, points=pts)[0] / (2 * h)
+                ref_w = quad(lambda t: _H(t, a), c - h, c + h, epsabs=1e-14, epsrel=1e-12, limit=400, points=pts)[0] / (2 * h)
+                rec.append((c, got, ref_w))
+                assert abs(got - ref_h) < 2e-8, (a, c, h)
+                assert abs(got - ref_w) < tol_wofz, (a, c, h)
+            c_, g_, w_ = np.array(sorted(rec)).T
+            fig.add(c_, g_, w_, tol=tol_wofz, label=f"a = {a:g}" + (" (4th order)" if fourth else ""), points=True)
 
 
 @float64_only
@@ -660,15 +716,25 @@ def test_windows_and_far_wings_equal_the_dense_sum(period, monkeypatch):
     n_sk, n_v, dv = 4, 1200, 1.0
     v = (np.arange(n_v) + 0.5) * dv
     P = None if period is None else (n_v * dv if period == "grid" else period)
-    for j in range(2):
-        c, lam = _synthetic(lines, j, n_sk, n_v, rng)
-        tau, info = te.windowed_line_tau(
-            c, v, n_sk, lam, period=None if P is None else np.full(n_sk, P), dtype=np.float64, return_info=True
-        )
-        ref = _dense(c, lam, v, n_sk, P)
-        assert np.max(np.abs(np.asarray(tau) - ref)) < 2e-7, (j, period)
-        if period != 777.7:
-            assert info["levels"] and info["D_x"] is not None  # windows were used
+    fig = figures.curves(
+        f"τ by windows and far wings (FFT), period {period}",
+        "the dense sum over every pixel",
+        tol=2e-7,
+        xlabel="v",
+        ylabel="tau",
+        logy=True,
+    )
+    with fig:
+        for j in range(2):
+            c, lam = _synthetic(lines, j, n_sk, n_v, rng)
+            tau, info = te.windowed_line_tau(
+                c, v, n_sk, lam, period=None if P is None else np.full(n_sk, P), dtype=np.float64, return_info=True
+            )
+            ref = _dense(c, lam, v, n_sk, P)
+            fig.add(v, np.asarray(tau)[0], ref[0], label=f"{lines.lines[j].id} skewer 0")
+            assert np.max(np.abs(np.asarray(tau) - ref)) < 2e-7, (j, period)
+            if period != 777.7:
+                assert info["levels"] and info["D_x"] is not None  # windows were used
 
 
 def test_wing_levels_bound_the_omitted_series():
@@ -803,7 +869,17 @@ def test_chords_are_fake_spectras_spheres():
     touch = np.flatnonzero(r2 < h * h)
     assert np.array_equal(np.sort(ch.cell), touch)
     o = np.argsort(ch.cell)
-    np.testing.assert_allclose(ch.z[o], np.sqrt(h[touch] ** 2 - r2[touch]))
+    by_u = np.argsort(ch.u[o])
+    with figures.curves(
+        "The half-chords of the spheres touching a skewer",
+        "sqrt(h² - r²) (fake_spectra's spheres)",
+        residual="ratio",
+        tol=1e-7,
+        xlabel="position u of the sphere along the skewer [cMpc]",
+        ylabel="half-chord z [cMpc]",
+    ) as fig:
+        fig.add(ch.u[o][by_u], ch.z[o][by_u], np.sqrt(h[touch] ** 2 - r2[touch])[by_u], label="chords", points=True)
+        np.testing.assert_allclose(ch.z[o], np.sqrt(h[touch] ** 2 - r2[touch]))
     np.testing.assert_allclose(ch.u[o], d[touch, 1] + 3.0)
 
 

@@ -1,13 +1,41 @@
-# pre-commit hooks (once: pre-commit install). On everything: pre-commit run --all-files
+# pre-commit hooks: once per clone `pre-commit install`; on every file `pre-commit run --all-files` (what CI's lint job
+# runs). docs/testing.md, "Pre-commit hooks".
+#
+# Data files are left as they are: the line table and the CLOUDY tables are package data read at run time (their bytes
+# are the results), so the whitespace and end-of-file fixers skip them, and the size check skips the CLOUDY table
+# (cloudy_table.npz, 60 MB, committed on purpose: NOTICE). Any other file above 1 MB is refused.
+exclude: ^skewerjax/(core/lines_table\.dat|simulations/cloudy_tables/)
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.2
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
     hooks:
-      - id: ruff-check              # lint (pyproject.toml [tool.ruff]); the notebooks are excluded there
+      - id: check-added-large-files   # outputs, snapshots, figures stay outside git
+        args: [--maxkb=1024, --enforce-all]   # every file, also in CI (--all-files), not only the newly added ones
+      - id: check-yaml                # the workflows, environment.yml, this file
+      - id: check-toml                # pyproject.toml
+      - id: check-json
+      - id: end-of-file-fixer         # one newline at the end of every text file
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: debug-statements          # no breakpoint() / pdb left in Python
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.39.0
+    hooks:
+      - id: check-github-workflows    # .github/workflows/*.yml against GitHub's schema
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.3                      # the ruff of environment.yml
+    hooks:
+      - id: ruff-check                # lint (pyproject.toml [tool.ruff]); the notebooks are excluded there
         args: [--fix]
       - id: ruff-format
   - repo: https://github.com/kynan/nbstripout
     rev: 0.9.1
     hooks:
-      - id: nbstripout              # the notebooks are committed with their outputs cleared
+      - id: nbstripout                # the notebooks are committed with their outputs cleared
         args: [--keep-id]

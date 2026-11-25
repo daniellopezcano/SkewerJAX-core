@@ -380,5 +380,3 @@ full speed, plus the exchange of ~64-88 bytes per needed cell (cells near the st
   meets the rms (8.6e-7 ≤ 1e-6) but not the maximum for Si III (2.8e-5 > 2e-5): that reference is itself 2.7e-5 from the
   converged result at that pixel (§D2), so the comparison with the converged result is the meaningful one (rms 4.2e-7,
   max 4.4e-6 in float32).
-
-

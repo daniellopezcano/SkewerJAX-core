@@ -1,0 +1,102 @@
+# The full checks: everything a GitHub runner cannot run (docs/testing.md, "Continuous integration"):
+#
+#   * the whole suite with the slow tests and the TNG50-4 snapshots, in float32 and float64 (CPU), with the MPI tests
+#     (1, 2 and 4 ranks on TNG50-4 and on the toy snapshot);
+#   * the GPU tests (one GPU, and two MPI ranks sharing it) and tests/check.py on the GPU;
+#   * the cluster validation on TNG50-4 (4 ranks, mpi-cpu);
+#   * optionally, every notebook run headless.
+#
+# It runs on demand only (Actions > "full checks" > Run workflow, or `gh workflow run full.yml`), on a self-hosted
+# runner with the labels below, an NVIDIA GPU and the snapshots ($SKEWERJAX_DATA/TNG50-4/snapdir_025 and _033; the
+# repository variable SKEWERJAX_DATA gives the folder). workflow_dispatch can only be started by someone with write
+# access, so code from a fork's pull request never reaches the runner: do not add pull_request (or
+# pull_request_target) triggers to this file.
+name: full checks (on demand)
+
+on:
+  workflow_dispatch:
+    inputs:
+      precisions:
+        description: "Precisions of the CPU suite"
+        type: choice
+        options: ["float32 float64", "float32", "float64"]
+        default: "float32 float64"
+      gpu:
+        description: "Run the GPU tests and check.py on the GPU"
+        type: boolean
+        default: true
+      notebooks:
+        description: "Run every notebook headless (about 10 minutes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: # one full run at a time on the runner
+  group: full-checks
+  cancel-in-progress: false
+
+jobs:
+  full:
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 300
+    env:
+      SKEWERJAX_DATA: ${{ vars.SKEWERJAX_DATA }}
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      XLA_PYTHON_CLIENT_PREALLOCATE: "false" # several processes (MPI ranks, notebooks) may share the GPU
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: A fresh environment (the package with every extra, Open MPI from PyPI)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -e ".[dev,notebooks,mpi,gpu]" "openmpi==5.0.11"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: The snapshots are there
+        run: |
+          for s in 025 033; do
+            test -d "$SKEWERJAX_DATA/TNG50-4/snapdir_$s" || { echo "::error::no $SKEWERJAX_DATA/TNG50-4/snapdir_$s (set the repository variable SKEWERJAX_DATA)"; exit 1; }
+          done
+      - name: Quick check on the CPU
+        run: JAX_PLATFORMS=cpu python tests/check.py
+      - name: Quick check on the GPU
+        if: inputs.gpu
+        run: JAX_PLATFORMS=cuda,cpu python tests/check.py
+      - name: The whole suite on the CPU (slow, TNG50-4, MPI), each precision
+        run: |
+          for p in ${{ inputs.precisions }}; do
+            echo "::group::$p"
+            JAX_PLATFORMS=cpu SKEWERJAX_PRECISION=$p pytest -m "slow or not slow" --figures -rs --durations=15
+            echo "::endgroup::"
+          done
+      - name: The GPU tests, each precision
+        if: inputs.gpu
+        run: |
+          for p in ${{ inputs.precisions }}; do
+            JAX_PLATFORMS=cuda,cpu SKEWERJAX_PRECISION=$p pytest -m gpu --figures -rs
+          done
+      - name: Cluster validation on TNG50-4 (4 ranks, mpi-cpu)
+        run: mpirun -n 4 --oversubscribe python scripts/cluster/validate_parallel.py --setting mpi-cpu --data "$SKEWERJAX_DATA/TNG50-4" --json sjx-validate-full.json
+      - name: Every notebook, headless
+        if: inputs.notebooks
+        run: |
+          mkdir -p "$RUNNER_TEMP/notebooks"
+          for nb in notebooks/*.ipynb; do
+            echo "::group::$nb"
+            jupyter nbconvert --to notebook --execute --ExecutePreprocessor.kernel_name=python3 \
+              --ExecutePreprocessor.timeout=1800 --output-dir "$RUNNER_TEMP/notebooks" "$nb"
+            echo "::endgroup::"
+          done
+      - name: Keep the figures and the validation record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-checks-figures
+          path: |
+            tests/_figures/
+            sjx-validate-full.json
+          if-no-files-found: ignore
+          retention-days: 30

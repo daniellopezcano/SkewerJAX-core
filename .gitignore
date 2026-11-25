@@ -27,6 +27,9 @@ htmlcov/
 venv/
 .env
 
+# the diagnostic figures of the tests (pytest --figures; docs/testing.md)
+tests/_figures/
+
 # data and caches written by the code (the snapshots live outside the repository: $SKEWERJAX_DATA)
 .jax_cache/
 jax_cache/
