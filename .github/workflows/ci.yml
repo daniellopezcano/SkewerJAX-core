@@ -1,0 +1,28 @@
+# Lint and the fast tests on the CPU, without data, GPU or slow tests, on every push and pull request.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check .
+      - name: Quick check (the TNG50-4 step skips without the data)
+        run: python tests/check.py
+      - name: Fast tests
+        run: pytest -m "not slow and not tng and not gpu"

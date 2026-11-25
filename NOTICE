@@ -1,0 +1,52 @@
+SkewerJAX-core includes third-party data and reimplements algorithms of third-party code.
+
+1. CLOUDY ion tables and the UV background (skewerjax/simulations/cloudy_tables/)
+
+   ion_out_photo_atten/cloudy_table.npz, README
+       From the repository https://github.com/sbird/cloudy_tables (a submodule of fake_spectra), copied unmodified:
+       the ion fractions computed with CLOUDY for the Faucher-Giguere et al. UV background with Rahmati et al.
+       attenuation (see README). Only the files read at run time are included (the table generators, the unattenuated
+       table and the input spectra are not).
+
+   UVB_tables/TREECOOL_fg_dec11, UVB_tables/README
+       The photoionisation and photoheating rates of C.-A. Faucher-Giguere, A. Lidz, M. Zaldarriaga and L. Hernquist,
+       "A New Calculation of the Ionizing Background Spectrum and the Effects of HeII Reionization", ApJ 703, 1416
+       (2009), arXiv:0901.4554, December 2011 update (http://www.cfa.harvard.edu/~cgiguere/uvbkg.html), as distributed
+       in the same repository; copied unmodified.
+
+   The cloudy_tables repository carries no licence file of its own; it is distributed with fake_spectra, whose licence
+   follows.
+
+2. Algorithms reimplemented from fake_spectra (https://github.com/sbird/fake_spectra)
+
+   The options that reproduce fake_spectra's choices are reimplementations in JAX / NumPy of its algorithms and
+   constants, not copies of its code: the gas physics conventions and the Rahmati et al. self-shielding fit
+   (skewerjax/simulations/gas_physics.py, host_physics.py; fake_spectra gas_properties.py, abstractsnapshot.py), the
+   first-order Harris expansion of the Voigt function (skewerjax/core/voigt.py; fake_spectra singleabs.h,
+   fastvoigt.h), the top-hat chords of 7 points, the per-cell early stop (tautail) and the pixel average
+   (skewerjax/core/deposition.py, crossings.py, absorbers.py, tau_engine.py; fake_spectra absorption.cpp,
+   singleabs.h), and the CLOUDY table interpolation (gas_physics.py; cloudy_tables convert_cloudy.py).
+
+fake_spectra licence:
+
+The MIT License (MIT)
+
+Copyright (c) 2014 Simeon Bird
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

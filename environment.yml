@@ -1,0 +1,40 @@
+# The environment of SkewerJAX-core (Python 3.11, JAX 0.6.2 with the CUDA 12 plugin; the versions SkewerJAX is validated
+# with). From the repository root:
+#
+#   conda env create -f environment.yml          # installs this repository too (editable, with the dev and notebook tools)
+#   conda activate sjx-core
+#   python -m ipykernel install --user --name sjx-core --display-name sjx-core
+#
+# JAX runs on the CPU unless JAX_PLATFORMS=cuda,cpu (the notebooks set it); the GPU is optional. openmpi and mpi4py are
+# the optional extra "mpi" (several processes: skewerjax.config.configure_parallel("mpi-cpu" | "mpi-gpu")); on a cluster,
+# use its own MPI with mpi4py built against it instead of conda-forge's openmpi.
+name: sjx-core
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - openmpi=5.0.11
+  - mpi4py=4.1.2
+  - pip:
+      - jax[cuda12]==0.6.2
+      - jaxlib==0.6.2
+      - numpy==1.26.4
+      - scipy==1.16.3
+      - h5py==3.15.1
+      - matplotlib==3.10.8
+      - diffrax==0.7.0
+      - equinox==0.13.2
+      - exojax==2.2.2
+      - numba==0.68.1
+      - jupyter==1.1.1
+      - ipykernel==7.4.0
+      - ipympl==0.10.0
+      - nbconvert==7.17.2
+      - nbformat==5.11.1
+      - pytest==9.2.0
+      - pytest-cov==7.1.0
+      - ruff==0.17.3
+      - pre-commit==4.7.0
+      - nbstripout==0.9.1
+      - -e .

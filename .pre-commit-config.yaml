@@ -1,0 +1,13 @@
+# pre-commit hooks (once: pre-commit install). On everything: pre-commit run --all-files
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.2
+    hooks:
+      - id: ruff-check              # lint (pyproject.toml [tool.ruff]); the notebooks are excluded there
+        args: [--fix]
+      - id: ruff-format
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.1
+    hooks:
+      - id: nbstripout              # the notebooks are committed with their outputs cleared
+        args: [--keep-id]

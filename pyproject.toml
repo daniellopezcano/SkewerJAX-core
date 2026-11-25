@@ -1,0 +1,95 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skewerjax"
+version = "0.1.0"
+description = "Optical depth and transmitted flux of Lyman-alpha and metal lines along skewers through toy fields and simulation snapshots, in JAX."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "Daniel Lopez Cano" }]
+keywords = ["cosmology", "Lyman-alpha forest", "intergalactic medium", "absorption spectra", "JAX"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Astronomy",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+]
+# Lower bounds: the versions this package is validated with (environment.yml pins them); numpy < 2 is required by
+# exojax 2.2.2. JAX: the CPU build comes with `jax`; for NVIDIA GPUs, the `gpu` extra (jax[cuda12]), as environment.yml.
+dependencies = [
+  "jax>=0.6.2",
+  "jaxlib>=0.6.2",
+  "numpy>=1.26.4,<2",
+  "scipy>=1.16.3",
+  "matplotlib>=3.10.8",
+  "diffrax>=0.7.0",
+  "exojax>=2.2.2",
+  "numba>=0.60",
+  "h5py>=3.15.1",
+]
+
+[project.optional-dependencies]
+notebooks = ["jupyter>=1.1.1", "ipykernel>=7.2.0", "ipympl>=0.10.0", "nbformat>=5.10.4", "nbconvert>=7.17.1"]
+dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.17", "pre-commit>=4", "nbstripout>=0.8", "nbformat>=5.10.4"]
+gpu = ["jax[cuda12]>=0.6.2"]
+# several processes (skewerjax.config.configure_parallel("mpi-cpu" | "mpi-gpu")): mpi4py and an MPI library (conda-forge's
+# openmpi, environment.yml, or the cluster's own MPI with mpi4py built against it)
+mpi = ["mpi4py>=4.1"]
+
+[tool.setuptools.packages.find]
+include = ["skewerjax*"]
+
+[tool.setuptools.package-data]
+# the line table and the CLOUDY data read at run time (NOTICE)
+skewerjax = ["core/*.dat", "simulations/cloudy_tables/README", "simulations/cloudy_tables/UVB_tables/*", "simulations/cloudy_tables/ion_out_photo_atten/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+# the fast default: the slow tests are deselected (pytest -m "slow or not slow" runs everything)
+addopts = "-q -m 'not slow'"
+markers = [
+  "slow: long-running checks (minutes)",
+  "tng: needs the TNG50-4 snapshots in $SKEWERJAX_DATA (skipped without them)",
+  "gpu: needs a GPU visible to JAX, e.g. JAX_PLATFORMS=cuda,cpu (skipped without one)",
+  "mpi: needs mpi4py and mpirun (the optional extra mpi; skipped without them)",
+]
+filterwarnings = ["ignore::DeprecationWarning:jax.*"]
+
+[tool.coverage.run]
+source = ["skewerjax"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+extend-exclude = ["notebooks"]   # notebooks: hand-formatted; nbstripout only
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = [
+  "E501",    # the formatter keeps lines at 130; the long ones left are strings and docstrings
+  "E731",    # small lambdas are the house style for one-line helpers
+  "E741",    # `l` is the piece length / line variable of the notes
+  "E702",    # `a = ...; b = ...` on one line in the figure code
+  "B023",    # loop variables in lambdas are deliberate where they are evaluated in the same iteration
+  "B905",    # zip() without strict=: the arrays are built with equal lengths
+  "B008",    # frozen option dataclasses as defaults (ExtractionOptions(), ...) are immutable: intended
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["F401"]   # the re-exports of the package (__all__ is built from dir())
+"tests/**" = ["E402"]         # imports after the JAX setup (conftest, helpers)
+
+[tool.ruff.lint.isort]
+known-first-party = ["skewerjax"]
+known-local-folder = ["helpers", "conftest"]
+
+[tool.ruff.format]
+quote-style = "double"

@@ -1,0 +1,26 @@
+# SkewerJAX MPI validation with ORDINARY HTCondor jobs (vanilla universe): the fallback for pools without the parallel
+# universe. Each job checks one machine on its own: node_check.sh runs the validation with RANKS MPI ranks on that
+# machine's localhost (the code path of several nodes: separate processes, the tiles dealt to them, the cells exchanged
+# through MPI) against one process. N jobs check N machines (each as a single node); what it cannot check is the
+# exchange between machines (network, launcher), which needs htcondor_mpi.sub or SLURM.
+#
+#   condor_submit scripts/cluster/htcondor_node_check.sub                          # 4 jobs, mpi-cpu, synthetic input
+#   condor_submit SETTING=mpi-gpu GPUS=2 RANKS=2 scripts/cluster/htcondor_node_check.sub
+universe                = vanilla
+executable              = node_check.sh
+SETTING                 = mpi-cpu
+RANKS                   = 2
+GPUS                    = 0
+DATA_ARGS               = --toy
+arguments               = $(SETTING) $(RANKS) $(DATA_ARGS)
+request_cpus            = 8
+request_memory          = 8 GB
+request_gpus            = $(GPUS)
+should_transfer_files   = YES
+when_to_transfer_output = ON_EXIT
+transfer_input_files    = validate_parallel.py
+getenv                  = HOME, PATH
+output                  = sjx-node-check-$(Cluster).$(Process).out
+error                   = sjx-node-check-$(Cluster).$(Process).err
+log                     = sjx-node-check-$(Cluster).log
+queue 4
