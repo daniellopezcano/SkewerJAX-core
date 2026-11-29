@@ -829,6 +829,13 @@ def test_offset_lattice_buckets_and_tiles_wrap_the_box():
     assert across  # pairs across the periodic face exist, and are found
     b = stream._Buckets(paths)
     assert np.array_equal(b.count(pos, R), np.bincount(a.cell, minlength=pos.shape[0]))
+    # the pass's reach test (``_Buckets.tiles``): the same counts, and the tiles of every cell those of its pairs, each
+    # once, in increasing order, the cells numbered among those within reach
+    counts, cell, tl = b.tiles(pos, R, tile)
+    assert np.array_equal(counts, b.count(pos, R)) and cell.dtype == tl.dtype == np.int32
+    need = np.flatnonzero(counts > 0)
+    key = np.unique(a.cell.astype(np.int64) * 4 + tile[a.path])  # the distinct (cell, tile), by cell then tile
+    assert np.array_equal(need[cell], key // 4) and np.array_equal(tl, key % 4)
 
 
 def test_contribution_profiles_and_far_series_add_up():

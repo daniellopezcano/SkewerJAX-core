@@ -1107,7 +1107,9 @@ def test_every_tile_holds_every_cell_within_reach():
     reader, H, cofm = _setup()
     paths, _ = stream.box_skewers(cofm, S.AXIS, H.box_cMpc, H.cosmology(), H.a)
     tile_of = stream.tile_skewers(paths, 9)  # four tiles of nine skewers
-    store, info = stream.stream_cells(reader, paths, tile_of, list(LINES.species_keys), {"default": S.DEFAULT_CELLS})
+    store, info = stream.stream_cells(
+        reader, paths, tile_of, list(LINES.species_keys), {"default": S.DEFAULT_CELLS}, keep_ids=True
+    )
     assert info["n_needed"] == store.n_cells and int(tile_of.max()) == 3
     b = SkewerBundle.axis_aligned(cofm, S.AXIS, H.box_cMpc, 0.25 / H.velfac_kms_per_cMpc, H.cosmology(), a_ref=H.a)
     gas = select_cells_near_paths(reader, np.asarray(b.host["points"]), mode="voronoi")
@@ -1159,8 +1161,8 @@ def test_the_two_routes_agree():
 
 @pytest.mark.tng
 def test_store_layout_and_memory():
-    """The store's bytes are its layout (48 bytes per cell, 16 per configuration for two species, 8 per (cell, tile)
-    pair), and the memory of the pass's blocks goes back to the system (the anonymous memory after the pass is the
+    """The store's bytes are its layout (32 bytes per cell, 16 per configuration for two species, 4 per (cell, tile)
+    pair; 8 more per cell with the ids), and the memory of the pass's blocks goes back to the system (the anonymous memory after the pass is the
     store's, within the interpreter's and JAX's own)."""
     reader, H, cofm = _setup(8)
     paths, _ = stream.box_skewers(cofm, S.AXIS, H.box_cMpc, H.cosmology(), H.a)
@@ -1170,8 +1172,11 @@ def test_store_layout_and_memory():
         reader, paths, tile_of, list(LINES.species_keys), {"a": S.DEFAULT_CELLS, "b": S.DEFAULT_CELLS}
     )
     n, pairs = store.n_cells, store.tile_cells.size
-    assert store.nbytes == n * (24 + 4 + 12 + 8) + 2 * n * 16 + 8 * pairs
+    assert store.ids is None and store.tile_cells.dtype == np.int32 and store.vel.shape == (n,)
+    assert store.nbytes == n * (24 + 4 + 4) + 2 * n * 16 + 4 * pairs
     assert rss_anon_GB() - before < store.nbytes / 1e9 + 1.5
+    kept, _ = stream.stream_cells(reader, paths, tile_of, list(LINES.species_keys), {"a": S.DEFAULT_CELLS}, keep_ids=True)
+    assert kept.nbytes == n * (24 + 4 + 4 + 8) + n * 16 + 4 * pairs and np.all(np.diff(kept.ids) > 0)  # in snapshot order
 
 
 @pytest.mark.tng

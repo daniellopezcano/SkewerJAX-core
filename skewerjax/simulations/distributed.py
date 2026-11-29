@@ -117,7 +117,12 @@ def exchange_chunks(comm, chunks: list, owner: np.ndarray, configs: list, specie
         o = 8 * (1 + 2 * n_parts)
         for p in range(n_parts):
             m, q = int(head[1 + 2 * p]), int(head[2 + 2 * p])
-            layout = [(np.float64, (3,), m), (np.float32, (), m), (np.float32, (3,), m), (np.int64, (), m)]
+            layout = [
+                (np.float64, (3,), m),
+                (np.float32, (), m),
+                (np.float32, (), m),
+                (np.int64, (), m),
+            ]  # pos, size, vel (axis), ids
             layout += [(np.float32, (), m)] * (2 * len(fields)) + [(np.int64, (), q), (np.int32, (), q)]
             nb = sum(int(n * int(np.prod(t, dtype=np.int64)) * np.dtype(dt).itemsize) for dt, t, n in layout)
             a = _unpack(buf[o : o + nb], layout)

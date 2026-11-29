@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- The stream route's memory (tau unchanged: bit-identical on the CPU, default and matched modes, float32 and
+  float64; the GPU's tau is not bit-reproducible from run to run, before as after). Peak memory, TNG50-2 along y: 87 ->
+  53 GB at 512^2 skewers, 60 -> 38-39 GB at 256^2, 27 -> 19-21 GB at 128^2 (CPU and GPU); at 512^2 TNG50-3 35 -> 13 GB,
+  TNG50-4 33 -> 5 GB (all three out of memory at 1024^2 before, from the reach test's pairs).
+  - The pass's reach test keeps the tiles of every cell directly (`core.crossings`' kernel `axis_tiles`,
+    `stream._Buckets.tiles`): no (cell, skewer) pair is written (32 bytes per pair on each of the 32 threads before);
+    `stream._cell_tiles` removed. Each block frees its whole-row arrays before reading the other datasets.
+  - The store: the velocity along the skewers' axis only (`StreamStore.vel` (n,), `StreamStore.axis`,
+    `StreamStore.velocities`; `cells()` gives the vector with zeros across the axis, the same line-of-sight velocity
+    bit for bit); the snapshot ids only with `stream_cells(keep_ids=True)` (`StreamStore.ids` None otherwise; the MPI
+    route keeps them to order its cells); `tile_cells` int32 below 2^31 cells: 32 bytes per cell (48 before) and 4 per
+    (cell, tile) pair (8). Its assembly writes every block's pairs straight into the tiles' lists (no global copy and
+    sort of the pairs); `distributed.exchange_chunks` sends the one velocity.
+  - The tiles: the contributions are built from the cells that the skewers cross only (`store.cells` of those, in the
+    same order), not from every candidate of the tile; `crossings.line_pairs` copies the positions only when it
+    shifts them and sorts the pairs by path one array at a time.
+- `tiles_optical_depth(prep_workers=None)`: `stream.PREP_WORKERS`, 3 host threads with the engine on the CPU (as
+  before), 4 when every engine runs on a GPU. With the
+  changes above, wall time on TNG50-2 along y: 512^2 527 -> 453 s (CPU), 477 -> 347 s (GPU); 256^2 220 -> 179 s,
+  225 -> 162 s; no measured configuration slower.
+
 - Continuous integration: `.github/workflows/ci.yml` (every push and pull request) runs the pre-commit hooks,
   `tests/check.py`, the fast suite in float32 and float64 (a matrix) and an MPI job (2 ranks on a toy snapshot, and
   `scripts/cluster/validate_parallel.py --toy`), and keeps the diagnostic figures as artifacts; `full.yml` (on demand

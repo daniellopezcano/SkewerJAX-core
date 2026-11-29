@@ -45,8 +45,8 @@ paths = cx.paths_from_points(lat.host["points"], L)
 tile_of = stream.tile_skewers(paths, 16)
 owner = distributed.tile_owners(int(tile_of.max()) + 1, comm.Get_size())
 sp = list(lines.species_keys)
-mine, _ = stream.stream_cells(reader, paths, tile_of, sp, {"run": {}}, threads=2, comm=comm, owner=owner)
-one, _ = stream.stream_cells(reader, paths, tile_of, sp, {"run": {}}, threads=2)
+mine, _ = stream.stream_cells(reader, paths, tile_of, sp, {"run": {}}, threads=2, comm=comm, owner=owner, keep_ids=True)
+one, _ = stream.stream_cells(reader, paths, tile_of, sp, {"run": {}}, threads=2, keep_ids=True)
 ok = True
 for k in np.flatnonzero(owner == rank):
     a = mine.ids[mine.tile_cells[mine.tile_start[k] : mine.tile_start[k + 1]]]

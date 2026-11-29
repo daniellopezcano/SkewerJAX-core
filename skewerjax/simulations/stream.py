@@ -6,23 +6,25 @@ block:
 
 1. the geometry (``Coordinates``, ``Masses``, ``Density``: the generating points and the cell sizes h = V^(1/3)) is read
    whole, and the cells within reach R = 2.5 h of some skewer are found by index arithmetic on the skewers' plane
-   (``core.crossings.line_pairs``: the skewers are bucketed, a cell at (x, z) looks only at the buckets of
-   [x - R, x + R] x [z - R, z + R]; no tree);
+   (the skewers are bucketed, a cell at (x, z) looks only at the buckets of [x - R, x + R] x [z - R, z + R]; no tree),
+   each with the tiles of the skewers it reaches, each tile once (``core.crossings``' ``axis_tiles``: the (cell,
+   skewer) pairs are tested, never stored);
 2. the other datasets are read for those rows only, as one contiguous read when they touch most pages of the block, or
    as an indexed gather otherwise (``GATHER_FRACTION``);
 3. the gas physics runs on those cells only, once per physics configuration (default, matched), and the block leaves
-   a compact record per needed cell (position, size, per species n and T, peculiar velocity) and the list of the tiles
-   that need it.
+   a compact record per needed cell (position, size, per species n and T, the peculiar velocity along the skewers'
+   axis) and the list of the tiles that need it.
 
 **Tiles.** The skewers are grouped into tiles of about ``tile_size`` neighbouring skewers. For each tile, the cells of
 the tile are gathered from the compact store, their crossings with the tile's skewers built (``core.crossings``), turned
 into contributions (``core.absorbers.crossing_contributions``) and summed by the windowed engine
 (``core.tau_engine``) on the device. The host prepares tile k + 1 while the device computes tile k.
 
-**Memory.** The peak is the compact store of the needed cells (48 bytes per cell, 16 more per physics configuration
-for two species, 8 per (cell, tile) pair: 24 GB at 128^2 TNG50-2 skewers with both configurations), the blocks being
-read (``max_rows`` per thread), the tiles in preparation and the result.
-Nothing outlives the run.
+**Memory.** The peak is the compact store of the needed cells (32 bytes per cell: position float64, size and velocity
+along the axis float32; 8 more per species and physics configuration, n and T; 4 per (cell, tile) pair, int32 below
+2^31 cells; 8 more per cell with ``keep_ids``), the blocks being read (``max_rows`` per thread), the tiles in
+preparation and the result. The store is assembled in place: every block writes its (cell, tile) pairs straight into
+the tiles' lists, so no copy of the pairs exists beside it. Nothing outlives the run.
 
 **Several processes** (``parallel="mpi-cpu"`` / ``"mpi-gpu"``, ``skewerjax.config.configure_parallel``): the tiles are
 dealt to the MPI ranks and the blocks of the pass too; every rank sends the needed cells to the ranks whose tiles need
@@ -36,7 +38,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -124,30 +126,34 @@ class _Layout:
 class _Chunk:
     pos: np.ndarray  # (m, 3) float64 [cMpc]
     size: np.ndarray  # (m,) float32 [cMpc]
-    vel: np.ndarray  # (m, 3) float32 [km/s]
+    vel: np.ndarray  # (m,) float32 [km/s]: the component along +e_axis of the skewers
     fields: dict  # {config: {species: (n float32, T float32)}}
-    pair_cell: np.ndarray  # (p,) int64 local cell index
+    pair_cell: np.ndarray  # (p,) int32 (int64 from another rank) local cell index
     pair_tile: np.ndarray  # (p,) int32
-    ids: np.ndarray  # (m,) int64 (file << 40 | row)
+    ids: np.ndarray | None  # (m,) int64 (file << 40 | row), or None when not kept
     n_read: int = 0
     timings: dict = field(default_factory=dict)
+    tile_counts: np.ndarray | None = None  # (n_tiles,) int64: the pairs of every tile
 
 
 @dataclass
 class StreamStore:
-    """The needed cells of a run (host arrays, in file order): positions [cMpc], sizes V^(1/3) [cMpc], peculiar
-    velocities [km/s], per physics configuration and species the comoving density n [cm^-3] and the temperature T [K],
-    the snapshot ids; ``tile_start`` / ``tile_cells`` the cells of every tile (CSR)."""
+    """The needed cells of a run (host arrays, in file order): positions [cMpc], sizes V^(1/3) [cMpc], the peculiar
+    velocity along the skewers' axis [km/s] (``vel`` (n,): the component along +e_axis, ``axis`` 0, 1, 2; the only
+    one the axis-aligned skewers use), per physics configuration and species the comoving density n [cm^-3] and the
+    temperature T [K], the snapshot ids (None unless kept: ``stream_cells(keep_ids=True)``); ``tile_start`` /
+    ``tile_cells`` the cells of every tile (CSR; ``tile_cells`` int32 below 2^31 cells, else int64)."""
 
     pos: np.ndarray
     size: np.ndarray
     vel: np.ndarray
     fields: dict
-    ids: np.ndarray
+    ids: np.ndarray | None
     tile_start: np.ndarray
     tile_cells: np.ndarray
     box: float
     a: float
+    axis: int = 1
 
     @property
     def n_cells(self) -> int:
@@ -155,34 +161,45 @@ class StreamStore:
 
     @property
     def nbytes(self) -> int:
-        n = self.pos.nbytes + self.size.nbytes + self.vel.nbytes + self.ids.nbytes + self.tile_cells.nbytes
-        return int(n + sum(a.nbytes + b.nbytes for f in self.fields.values() for a, b in f.values()))
+        return int(sum(self.nbytes_components().values()) - self.tile_start.nbytes)
 
     def nbytes_components(self) -> dict:
         """The bytes of every part of the store (read-only diagnostics): positions (float64), sizes, velocities
-        (float32), ids, the (cell, tile) pairs (``tile_cells``, int64) and per physics configuration its n and T."""
+        (float32, along the axis), ids (0 when not kept), the (cell, tile) pairs (``tile_cells``) and per physics
+        configuration its n and T."""
         out = dict(
             positions=self.pos.nbytes,
             sizes=self.size.nbytes,
             velocities=self.vel.nbytes,
-            ids=self.ids.nbytes,
+            ids=0 if self.ids is None else self.ids.nbytes,
             tile_pairs=self.tile_cells.nbytes + self.tile_start.nbytes,
         )
         for name, f in self.fields.items():
             out[f"fields:{name}"] = int(sum(a.nbytes + b.nbytes for a, b in f.values()))
         return {k: int(v) for k, v in out.items()}
 
+    def velocities(self, idx) -> np.ndarray:
+        """(len(idx), 3) float64 peculiar velocities of the cells ``idx`` [km/s] as the skewers see them: the stored
+        component along the axis, 0 across it (the line-of-sight velocity of an axis-aligned skewer, v . (+-e_axis), is
+        that of the full vector bit for bit)."""
+        v = self.vel[idx].astype(np.float64)
+        out = np.zeros(v.shape + (3,))
+        out[..., self.axis] = v
+        return out
+
     def cells(self, idx, config: str) -> Cells:
-        """The cells ``idx`` as ``core.Cells`` with the species of one physics configuration."""
+        """The cells ``idx`` as ``core.Cells`` with the species of one physics configuration (velocities:
+        ``velocities``)."""
         sp = {
             s: dict(
                 number_density=n[idx].astype(np.float64),
                 temperature=T[idx].astype(np.float64),
-                velocity=self.vel[idx].astype(np.float64),
+                velocity=self.velocities(idx),
             )
             for s, (n, T) in self.fields[config].items()
         }
-        return Cells(self.pos[idx], self.size[idx].astype(np.float64) ** 3, sp, box=self.box, ids=self.ids[idx], validate=False)
+        ids = None if self.ids is None else self.ids[idx]
+        return Cells(self.pos[idx], self.size[idx].astype(np.float64) ** 3, sp, box=self.box, ids=ids, validate=False)
 
 
 # --------------------------------------------------------------------------- tiles
@@ -237,11 +254,13 @@ def release_memory(threshold: int | None = None) -> None:
 
 
 # --------------------------------------------------------------------------- the pass over the snapshot
-def _block(reader, layout, fi, r0, r1, paths, buckets, tile_of, species, physics, need_vel3):
+def _block(reader, layout, fi, r0, r1, paths, buckets, tile_of, species, physics, keep_ids):
     """One block of one file: (``_Chunk`` of its needed cells, or None)."""
     from skewerjax.simulations.snapshot_cells import gas_to_cells
 
     H = reader.header
+    ax = int(paths.axis)
+    n_tiles = int(tile_of.max()) + 1
     tm = {}
     rd = {}  # what is read (``_Layout.read``'s stats)
     t0 = time.perf_counter()
@@ -250,7 +269,9 @@ def _block(reader, layout, fi, r0, r1, paths, buckets, tile_of, species, physics
     pos = reader.positions_cMpc(geo["Coordinates"])
     size = np.cbrt(reader.volumes_cMpc3(geo["Masses"], geo["Density"]))
     reach = VORONOI_FACTOR * size
-    counts = buckets.count(pos, reach)
+    # the reach test and the tiles of every needed cell at once: per cell its (skewer, image) pairs within reach are
+    # counted and their tiles kept, each once, in increasing order (no per-pair arrays)
+    counts, pair_cell, pair_tile = buckets.tiles(pos, reach, tile_of, n_tiles)
     need = np.flatnonzero(counts > 0)
     t2 = time.perf_counter()
     tm.update(read=t1 - t0, reach=t2 - t1)
@@ -267,20 +288,19 @@ def _block(reader, layout, fi, r0, r1, paths, buckets, tile_of, species, physics
         tm["read_rest"] = 0.0
         tm.update({f"physics:{name}": 0.0 for name in physics})
         return None, tm, 0, stats
-    # the tiles of every needed cell: its (cell, skewer) pairs (grouped by cell), each tile once, in increasing order
-    pc, ps = buckets.pairs(pos[need], reach[need], counts=counts[need])
-    pair_cell, pair_tile = _cell_tiles()(np.concatenate([[0], np.cumsum(counts[need])]), ps, tile_of)
     t3 = time.perf_counter()
     rows = r0 + need
     raw = {k: geo[k][need] for k in GEOMETRY}
+    c_pos, c_size = pos[need], size[need].astype(np.float32)
+    del geo, pos, size, reach, counts  # the block's whole rows, freed before the other datasets are read
     for k in REST:
         raw[k] = layout.read(reader, fi, k, r0, r1, rows=rows, stats=rd)
     t4 = time.perf_counter()
     fields = {}
     fast = all(host_physics.supported(species, **opts) for opts in physics.values())
     if fast:  # the fused loops (``host_physics``): no GIL, the threads run them at once
-        vel = (np.asarray(raw["Velocities"], np.float64) * np.sqrt(H.a)).astype(np.float32)  # as to_gas_cells
-        ids = (np.int64(fi) << 40) | rows.astype(np.int64)
+        vel = (np.asarray(raw["Velocities"][:, ax], np.float64) * np.sqrt(H.a)).astype(np.float32)  # as to_gas_cells
+        ids = (np.int64(fi) << 40) | rows.astype(np.int64) if keep_ids else None
         for name, opts in physics.items():
             tp = time.perf_counter()
             fields[name] = host_physics.species_fields(raw, H, species, **opts)
@@ -289,7 +309,7 @@ def _block(reader, layout, fi, r0, r1, paths, buckets, tile_of, species, physics
         with _PHYSICS_SLOTS:  # a few threads at a time in the NumPy gas physics (memory-bound, the GIL): the others keep reading
             t4 = time.perf_counter()
             gas = reader.to_gas_cells(raw, ids=(np.int64(fi) << 40) | rows.astype(np.int64))
-            ids = np.asarray(gas.ids)
+            ids = np.asarray(gas.ids) if keep_ids else None
             vel = None
             conv = time.perf_counter() - t4
             for name, opts in physics.items():
@@ -301,39 +321,43 @@ def _block(reader, layout, fi, r0, r1, paths, buckets, tile_of, species, physics
                     for sp in species
                 }
                 if vel is None:
-                    vel = c.species[species[0]]["velocity"].astype(np.float32)
+                    vel = np.ascontiguousarray(c.species[species[0]]["velocity"][:, ax]).astype(np.float32)
     tm.update(tiles=t3 - t2, read_rest=t4 - t3)
-    ch = _Chunk(pos[need], size[need].astype(np.float32), vel, fields, pair_cell, pair_tile, ids, timings=tm)
+    raw = None
+    ch = _Chunk(
+        c_pos,
+        c_size,
+        vel,
+        fields,
+        pair_cell,
+        pair_tile,
+        ids,
+        timings=tm,
+        tile_counts=np.bincount(pair_tile, minlength=n_tiles),
+    )
     return ch, tm, int(need.size), stats
 
 
 _TESTS = {}
-_TILES = {}
+_SCATTER = {}
 
 
-def _cell_tiles():
-    """numba: the distinct tiles of every cell from its (cell, skewer) pairs (``starts`` (m + 1,): the pairs of cell i
-    are starts[i] .. starts[i + 1] - 1): (cell, tile) sorted by cell then tile, as ``np.unique`` of cell x n_tiles + tile."""
-    if _TILES:
-        return _TILES["f"]
+def _scatter():
+    """numba: the pairs (cell, tile) of one chunk written into the tiles' cell lists: ``out[cursor[t]] = cell + base``,
+    ``cursor[t]`` then advanced, pair by pair in order (``stream_cells``: every chunk has its own cursors, its slices
+    of every tile)."""
+    if _SCATTER:
+        return _SCATTER["f"]
     import numba
 
     @numba.njit(nogil=True)
-    def f(starts, sk, tile_of):
-        m = starts.size - 1
-        cell = np.empty(sk.size, np.int64)
-        tile = np.empty(sk.size, np.int32)
-        n = 0
-        for i in range(m):
-            t = np.sort(tile_of[sk[starts[i] : starts[i + 1]]])
-            for j in range(t.size):
-                if j == 0 or t[j] != t[j - 1]:
-                    cell[n] = i
-                    tile[n] = t[j]
-                    n += 1
-        return cell[:n].copy(), tile[:n].copy()
+    def f(cell, tile, base, cursor, out):
+        for q in range(cell.size):
+            t = tile[q]
+            out[cursor[t]] = cell[q] + base
+            cursor[t] += 1
 
-    _TILES["f"] = f
+    _SCATTER["f"] = f
     return f
 
 
@@ -436,6 +460,15 @@ class _Buckets:
         )
         return counts
 
+    def tiles(self, pos, reach, tile_of, n_tiles=None):
+        """The reach test with the tiles of the cells (``core.crossings``' ``axis_tiles``): (counts (m,): the (skewer,
+        image) pairs within reach of every cell, cell (p,) int32: the index of a cell among those with counts > 0,
+        tile (p,) int32: its tiles, each once, in increasing order). ``tile_of``: (N_sk,) the tile of every skewer;
+        ``n_tiles`` default its maximum + 1."""
+        tile_of = np.ascontiguousarray(tile_of, np.int32)
+        n_tiles = int(tile_of.max()) + 1 if n_tiles is None else int(n_tiles)
+        return self.K["axis_tiles"](self._shift(pos), np.ascontiguousarray(reach, np.float64), *self._args(), tile_of, n_tiles)
+
     def pairs(self, pos, reach, counts=None):
         """(cell, skewer) of every pair within reach, grouped by cell (``counts``: the cells' counts of ``count``, if
         known)."""
@@ -462,6 +495,7 @@ def stream_cells(
     marker=None,
     comm=None,
     owner=None,
+    keep_ids: bool = False,
 ):
     """The pass over the snapshot (module docstring): (``StreamStore``, info). ``physics``: {name: ``gas_to_cells``
     options}; ``species`` the species keys of the lines; ``marker``: optional callable(name) called when the blocks
@@ -472,6 +506,9 @@ def stream_cells(
     (``distributed.tile_owners``). The blocks are dealt to the ranks in turn, every rank tests its blocks against
     every skewer, and the needed cells go to the ranks whose tiles need them: the store of each rank holds the cells of
     its own tiles, in the order of the snapshot ids (the order of the one-process store).
+
+    keep_ids : keep the snapshot ids of the cells in the store (``StreamStore.ids``, 8 bytes per cell, which the tiles do
+    not use; default False: ``ids`` is None).
 
     info: n_blocks, n_cells, n_needed, fraction, threads, thread_seconds and timings (per stage), setup_s, pass_s,
     assemble_s, store_GB, store_bytes (``StreamStore.nbytes_components``), and blocks (read-only diagnostics, one list
@@ -499,8 +536,10 @@ def stream_cells(
     if comm is not None:  # the blocks dealt to the ranks in turn
         tasks = tasks[comm.Get_rank() :: comm.Get_size()]
 
+    ids_needed = bool(keep_ids) or comm is not None  # the MPI route orders the received cells by their ids
+
     def job(task):
-        return _block(reader, layout, *task, paths, buckets, tile_of, species, physics, True)
+        return _block(reader, layout, *task, paths, buckets, tile_of, species, physics, ids_needed)
 
     t1 = time.perf_counter()
     if marker is not None:
@@ -526,47 +565,77 @@ def stream_cells(
     sizes = np.array([c.size.size for c in chunks], np.int64)
     base = np.concatenate([[0], np.cumsum(sizes)])
     n_c = int(base[-1])
-    psz = np.array([c.pair_cell.size for c in chunks], np.int64)
-    pbase = np.concatenate([[0], np.cumsum(psz)])
+    n_tiles = int(tile_of.max()) + 1
+    idx_dtype = np.int32 if n_c < 2**31 else np.int64  # the cells of the tiles
     # the store, preallocated and filled by parallel copies (one chunk per task: numpy's copies release the GIL)
     pos = np.empty((n_c, 3), np.float64)
     size = np.empty(n_c, np.float32)
-    vel = np.empty((n_c, 3), np.float32)
-    ids = np.empty(n_c, np.int64)
+    vel = np.empty(n_c, np.float32)
+    ids = np.empty(n_c, np.int64) if ids_needed else None
     fields = {name: {sp: (np.empty(n_c, np.float32), np.empty(n_c, np.float32)) for sp in species} for name in physics}
-    pc = np.empty(int(pbase[-1]), np.int64)
-    pt = np.empty(int(pbase[-1]), np.int32)
+    if comm is None:
+        # the cells of every tile (CSR, in store order within each tile) written straight from the chunks: chunk i
+        # writes its pairs of tile t from start[i, t] on, the start of tile t plus the pairs of t of the chunks before
+        # it; the chunks are in store order, so this is the stable sort of the pairs by tile, with no global copy
+        cnt = np.array([c.tile_counts for c in chunks], np.int64).reshape(len(chunks), n_tiles)
+        tile_start = np.concatenate([[0], np.cumsum(cnt.sum(axis=0))])
+        start = tile_start[:-1][None, :] + np.cumsum(cnt, axis=0) - cnt
+        cnt = None
+        tile_cells = np.empty(int(tile_start[-1]), idx_dtype)
+    else:
+        psz = np.array([c.pair_cell.size for c in chunks], np.int64)
+        pbase = np.concatenate([[0], np.cumsum(psz)])
+        pc = np.empty(int(pbase[-1]), np.int64)
+        pt = np.empty(int(pbase[-1]), np.int32)
+    scatter = _scatter()
 
     def put(i):
         c, a, b = chunks[i], base[i], base[i + 1]
-        pos[a:b], size[a:b], vel[a:b], ids[a:b] = c.pos, c.size, c.vel, c.ids
+        pos[a:b], size[a:b], vel[a:b] = c.pos, c.size, c.vel
+        if ids is not None:
+            ids[a:b] = c.ids
         for name in physics:
             for sp in species:
                 fields[name][sp][0][a:b], fields[name][sp][1][a:b] = c.fields[name][sp]
-        pc[pbase[i] : pbase[i + 1]] = c.pair_cell + a
-        pt[pbase[i] : pbase[i + 1]] = c.pair_tile
+        if comm is None:
+            scatter(c.pair_cell, c.pair_tile, np.int64(a), start[i].copy(), tile_cells)
+        else:
+            pc[pbase[i] : pbase[i + 1]] = c.pair_cell + a
+            pt[pbase[i] : pbase[i + 1]] = c.pair_tile
         chunks[i] = None
 
     with ThreadPoolExecutor(max_workers=n_thr) as pool:
         list(pool.map(put, range(len(chunks))))
     chunks.clear()
-    if comm is not None and n_c:  # the chunks of several ranks: the store in the order of the ids, every tile's cells in it
-        o = np.argsort(ids, kind="stable")
-        new = np.empty(n_c, np.int64)
-        new[o] = np.arange(n_c)
-        pos, size, vel, ids = pos[o], size[o], vel[o], ids[o]
-        fields = {name: {sp: (n[o], T[o]) for sp, (n, T) in f.items()} for name, f in fields.items()}
-        pc = new[pc]
-        op = np.argsort(pc, kind="stable")
-        pc, pt = pc[op], pt[op]
-    n_tiles = int(tile_of.max()) + 1
-    order, tile_start = cx.counting_order(pt, n_tiles)
-    tile_cells = pc[order]
+    if comm is not None:
+        if n_c:  # the chunks of several ranks: the store in the order of the ids, every tile's cells in it
+            o = np.argsort(ids, kind="stable")
+            new = np.empty(n_c, np.int64)
+            new[o] = np.arange(n_c)
+            pos, size, vel, ids = pos[o], size[o], vel[o], ids[o]
+            fields = {name: {sp: (n[o], T[o]) for sp, (n, T) in f.items()} for name, f in fields.items()}
+            pc = new[pc]
+            op = np.argsort(pc, kind="stable")
+            pc, pt = pc[op], pt[op]
+        order, tile_start = cx.counting_order(pt, n_tiles)
+        tile_cells = pc[order].astype(idx_dtype)
+        pc = pt = order = None  # freed (``put`` holds them in its closure: rebound, not deleted)
+        if not keep_ids:
+            ids = None
     t3 = time.perf_counter()
     store = StreamStore(
-        pos, size, vel, fields, ids, tile_start, tile_cells, float(reader.header.box_cMpc), float(reader.header.a)
+        pos,
+        size,
+        vel,
+        fields,
+        ids,
+        tile_start,
+        tile_cells,
+        float(reader.header.box_cMpc),
+        float(reader.header.a),
+        int(paths.axis),
     )
-    pc = pt = order = None  # freed (``put`` holds them in its closure: rebound, not deleted)
+    start = None
     # the blocks' and chunks' memory back to the system; the tiles' allocations from the heap
     release_memory(MMAP_THRESHOLD_TILES)
     wall = t2 - t1
@@ -710,7 +779,7 @@ def tiles_optical_depth(
     device=None,
     engines: dict | None = None,
     pipeline: bool = True,
-    prep_workers: int = 3,
+    prep_workers: int | None = None,
     on_tile=None,
     tiles=None,
 ):
@@ -726,7 +795,9 @@ def tiles_optical_depth(
     (``row["resolution"]``: max_ratio, column_fraction, ok, b_min per line));
     engines : {name: list of devices} to compute every tile on several device sets from the same host work (e.g. the
     CPU and the GPU entries of a benchmark); default {"tau": [device]}; prep_workers : host threads preparing the next
-    tiles while the devices compute (``pipeline``); on_tile : optional callable(k, skewers, {name: tau of the tile
+    tiles while the devices compute (``pipeline``; default ``PREP_WORKERS``: 3 when an engine runs on the CPU, which
+    then shares the cores with them, 4 when every engine runs on a GPU, whose tiles would otherwise wait for the
+    host); on_tile : optional callable(k, skewers, {name: tau of the tile
     (N_lines, n, N_v)}, row) called after each tile, in tile order (e.g. to write it to disk: ``skewerjax_convergence.extraction``, SkewerJAX-convergence);
     tiles : the tiles to compute (default every tile; a rank of a parallel run: its own, ``distributed.tile_owners``):
     the result then holds the rows of their skewers only, in increasing skewer order (``info["skewers"]``).
@@ -777,8 +848,13 @@ def tiles_optical_depth(
             geo = cx.straight_chords(sub, pos, size)
         else:
             geo = cx.straight_crossings(sub, pos, size)
+        del pos, size  # the candidates' geometry, not needed beyond the pieces
         t1 = time.perf_counter()
-        cells = store.cells(idx, config)
+        # the cells of the pieces only (most of the tile's cells are candidates that no skewer crosses), renumbered in
+        # the same order: the contributions read their values by piece, the per-cell schemes group pieces by cell
+        used, inv = np.unique(geo.cell, return_inverse=True)
+        geo = replace(geo, cell=inv.reshape(geo.cell.shape))
+        cells = store.cells(idx[used], config)
         fr = sub_frame(frame, sk)
         kw = dict(a_eff=a_eff, b_constants=b_constants, hubble_flow=hubble_flow, aH_ref=aH_ref)
         if pieces == "chords":
@@ -807,6 +883,8 @@ def tiles_optical_depth(
         )
 
     rows = []
+    if prep_workers is None:
+        prep_workers = PREP_WORKERS["gpu" if _all_gpu(engines) else "cpu"]
     ahead = max(1, int(prep_workers)) if pipeline else 0
     pool = ThreadPoolExecutor(max_workers=ahead) if pipeline else None
     futs = {q: pool.submit(prepare, int(todo[q])) for q in range(min(ahead, todo.size))} if pipeline else {}
@@ -863,6 +941,23 @@ def tiles_optical_depth(
     if pool is not None:
         pool.shutdown()
     return taus, dict(n_tiles=n_tiles, rows=rows, t0=t_origin, skewers=skewers)
+
+
+PREP_WORKERS = {"cpu": 3, "gpu": 4}
+"""The default host threads that prepare tiles (``tiles_optical_depth``): with the engine on the CPU, 3 (the engine's
+XLA threads need the cores; more only compete with them); with every engine on a GPU, 4: the host's crossings and
+contributions are then the slower side. TNG50-2, 256^2 skewers, the tiles on the GPU: 70.5 s with 3 threads, 60.1 s
+with 4, 59.2 s with 6, each tile in preparation holding ~0.4-1.4 GB (+5.7, +6.5, +8.3 GB over the store); at 128^2:
+16.8, 15.2, 19.8 s. Beyond 4 the GPU's own dispatch on the host is the limit and only the memory grows."""
+
+
+def _all_gpu(engines: dict) -> bool:
+    """Whether every device of every engine is a GPU (None: JAX's default device)."""
+    import jax
+
+    devs = [d for ds in engines.values() for d in ds]
+    kind = lambda d: jax.default_backend() if d is None else d.platform  # noqa: E731
+    return bool(devs) and all(kind(d) == "gpu" for d in devs)
 
 
 def sub_frame(frame, sk):

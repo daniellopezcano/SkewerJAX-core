@@ -190,6 +190,95 @@ def _kernels():
             counts[i] = c
 
     @numba.njit(nogil=True)
+    def axis_tiles(
+        pos,
+        R,
+        ax0,
+        ax1,
+        axis,
+        box,
+        bstart,
+        bcount,
+        bitems,
+        sk_c0,
+        sk_c1,
+        sk_o,
+        sk_sign,
+        sk_len,
+        nb0,
+        nb1,
+        g0,
+        g1,
+        tile_of,
+        n_tiles,
+    ):
+        """The reach test of ``axis_pairs`` without its pairs: per cell, the number of (path, image) pairs within reach
+        (``counts``, as ``axis_pairs(count_only=True)``) and the distinct tiles (``tile_of`` of the paths) of those
+        pairs, in increasing order: (counts (m,), cell (p,) int32, tile (p,) int32), cell the cell's index among the
+        cells with counts > 0. The same (cell, tile) lists as the pairs of ``axis_pairs`` mapped to tiles and made
+        unique per cell, with nothing per pair in memory (a stamp per tile marks the tiles the cell already has)."""
+        m = pos.shape[0]
+        counts = np.zeros(m, np.int64)
+        cap = max(m, 16)
+        cell_out = np.empty(cap, np.int32)
+        tile_out = np.empty(cap, np.int32)
+        stamp = np.full(n_tiles, -1, np.int64)
+        mine = np.empty(n_tiles, np.int32)
+        us = np.empty(64, np.float64)
+        n = 0
+        j = 0
+        for i in range(m):
+            x, z, y, r = pos[i, ax0], pos[i, ax1], pos[i, axis], R[i]
+            r2c = r * r
+            ia, ib = int(np.floor((x - r) / g0)), int(np.floor((x + r) / g0))
+            ja, jb = int(np.floor((z - r) / g1)), int(np.floor((z + r) / g1))
+            if box > 0.0:
+                ib = min(ib, ia + nb0 - 1)
+                jb = min(jb, ja + nb1 - 1)
+            else:  # no wrap: only the buckets of the grid
+                ia, ib = max(ia, 0), min(ib, nb0 - 1)
+                ja, jb = max(ja, 0), min(jb, nb1 - 1)
+            c = 0
+            nt = 0
+            for bi in range(ia, ib + 1):
+                bb0 = bi % nb0 if box > 0.0 else bi
+                if bb0 < 0 or bb0 >= nb0:
+                    continue
+                for bj in range(ja, jb + 1):
+                    bb1 = bj % nb1 if box > 0.0 else bj
+                    if bb1 < 0 or bb1 >= nb1:
+                        continue
+                    b = bb0 * nb1 + bb1
+                    for q in range(bstart[b], bstart[b] + bcount[b]):
+                        k = bitems[q]
+                        dx = _wrap(x - sk_c0[k], box)
+                        dz = _wrap(z - sk_c1[k], box)
+                        d2 = dx * dx + dz * dz
+                        if d2 <= r2c:
+                            ni = _n_images(y, r, sk_o[k], sk_sign[k], sk_len[k], box, us)
+                            if ni > 0:
+                                c += ni
+                                t = tile_of[k]
+                                if stamp[t] != i:
+                                    stamp[t] = i
+                                    mine[nt] = t
+                                    nt += 1
+            counts[i] = c
+            if nt > 0:
+                if n + nt > cap:
+                    cap = max(2 * cap, n + nt)
+                    a1, a2 = np.empty(cap, np.int32), np.empty(cap, np.int32)
+                    a1[:n], a2[:n] = cell_out[:n], tile_out[:n]
+                    cell_out, tile_out = a1, a2
+                tiles = np.sort(mine[:nt])
+                for q in range(nt):
+                    cell_out[n + q] = j
+                    tile_out[n + q] = tiles[q]
+                n += nt
+                j += 1
+        return counts, cell_out[:n].copy(), tile_out[:n].copy()
+
+    @numba.njit(nogil=True)
     def envelope(u, r2):
         """The lower envelope of (s - u)^2 + r2 over candidates sorted by u: (indices on the envelope in order, the s
         where each takes over (-inf for the first)). Equal u: the smaller r2 wins."""
@@ -266,7 +355,13 @@ def _kernels():
             cnt[k] += 1
         return order, start
 
-    _KERNELS.update(axis_pairs=axis_pairs, envelope=envelope, crossings_csr=crossings_csr, counting_order=counting_order)
+    _KERNELS.update(
+        axis_pairs=axis_pairs,
+        axis_tiles=axis_tiles,
+        envelope=envelope,
+        crossings_csr=crossings_csr,
+        counting_order=counting_order,
+    )
     return _KERNELS
 
 
@@ -330,10 +425,12 @@ def line_pairs(paths: StraightPaths, positions, reach, *, threads: int | None = 
     bstart, bcount, bitems, nb0, nb1, g0, g1, lo0, lo1 = _bucket_paths(c0, c1, box, n_sk, np.ptp(c0), np.ptp(c1))
     sk_o = paths.origin[:, ax].astype(np.float64)
     sk_sign = paths.direction[:, ax].astype(np.float64)
-    # the cells are shifted to the bucket origin (lo0, lo1 = 0 in a periodic box)
-    pos_b = pos.copy()
-    pos_b[:, ax0] -= lo0
-    pos_b[:, ax1] -= lo1
+    # the cells are shifted to the bucket origin (lo0, lo1 = 0 in a periodic box: no copy)
+    pos_b = pos
+    if lo0 != 0.0 or lo1 != 0.0:
+        pos_b = pos.copy()
+        pos_b[:, ax0] -= lo0
+        pos_b[:, ax1] -= lo1
     c0b, c1b = c0 - lo0, c1 - lo1
     n_thr = max(1, min(os.cpu_count() or 1, threads or (os.cpu_count() or 1)))
     chunks = (
@@ -360,7 +457,13 @@ def line_pairs(paths: StraightPaths, positions, reach, *, threads: int | None = 
         cell[offs[a] : offs[b]] += a
 
     _run_threads(fill, len(chunks) - 1, n_thr)
-    return _sort_by_path(cell, sk, u, r2, n_sk)
+    # sorted by path one array at a time, each original freed as its sorted copy replaces it
+    order, start = counting_order(sk, n_sk)
+    cell = cell[order]
+    sk = sk[order]
+    u = u[order]
+    r2 = r2[order]
+    return CandidatePairs(cell, sk, u, r2, start)
 
 
 def _general_pairs(paths: StraightPaths, positions, reach, chunk: int = 1 << 16) -> CandidatePairs:

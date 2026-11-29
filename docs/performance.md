@@ -152,20 +152,24 @@ once, in file order, in blocks of 2 million rows on parallel threads. For each b
 
 1. reads the geometry (positions, masses, densities: 32 bytes per cell) whole, and finds the cells within reach
    R = 2.5 V^(1/3) of some skewer by index arithmetic: the skewers of an axis are points of the plane perpendicular to
-   it, bucketed on a grid of the plane, and a cell at (x, z) looks only at the buckets within ±R (`core.crossings.
-   line_pairs`, numba; no tree, no sampling points);
+   it, bucketed on a grid of the plane, and a cell at (x, z) looks only at the buckets within ±R (numba; no tree, no
+   sampling points), marking as it goes the tiles of the skewers it reaches (`core.crossings`' `axis_tiles`: no list
+   of (cell, skewer) pairs is written);
 2. reads the other datasets (velocities, internal energy, electron and H I abundances, metals, star formation: 68 bytes
    per cell) for those rows only: one contiguous read where they touch more than half the pages of the block, an indexed
    gather through a memory map otherwise;
 3. computes the gas physics of those cells only, once per physics configuration (the default and the matched one share
    the pass), with fused loops (`simulations.host_physics`: the formulas of `gas_physics`, the same float32 values as
    `gas_to_cells`, numba without the GIL; the CLOUDY interpolation stays SciPy's), and keeps a compact record per needed cell
-   (position, size, peculiar velocity, id: 48 bytes; n and T of each species: 16 bytes per configuration for Lyα +
-   Si III) with the tiles that need it (8 bytes per pair).
+   (position, size and the peculiar velocity along the skewers' axis: 32 bytes; n and T of each species: 16 bytes per
+   configuration for Lyα + Si III; the snapshot id, 8 bytes, only with `keep_ids=True`) with the tiles that need it
+   (4 bytes per pair).
 
 The skewers are then processed in **tiles** of about 1,024 neighbouring skewers (squares of the skewers' plane): the
-store hands each tile its cells (a counting sort of the (cell, tile) pairs of the pass), and the host builds the
-crossings and contributions of tile k + 1 (three threads) while the engine sums tile k.
+store hands each tile its cells (a counting sort of the (cell, tile) pairs of the pass, done in place as the blocks
+are copied into the store), and the host builds the crossings and contributions of the next tiles (`stream.
+PREP_WORKERS` threads: 3 with the engine on the CPU, 4 on a GPU) while the engine sums tile k; the contributions read
+the cells that the skewers cross only, not every candidate of the tile.
 
 **Why it is faster.** The pass costs one read of the snapshot. TNG50-2 holds 1.2e9 cells (~120 GB of the datasets
 needed); the NVMe disk reads ~2.5 GB/s cold, so ~50 s is the floor of any code that reads it. From 32² skewers up the cells within reach are spread over nearly every page of
@@ -310,8 +314,8 @@ snapshot_optical_depth`, `stream_optical_depth`), and the production script has 
 
 | setting | where the steps run | how to run |
 |---|---|---|
-| `"auto"` (default) / `"cpu"`: one CPU node | the pass on threads over the blocks (numba without the GIL, SciPy's interpolation); the tiles: 3 host threads prepare the crossings or chords and the contributions, the engine runs in XLA on 2 CPU devices and its windows are added by a numba loop parallel over skewers | `python script.py` |
-| `"gpu"`: one GPU node | the pass and the tiles' preparation on the host as above; the engine on the GPU (several GPUs of one node: `devices=config.devices("gpu")`, the chunks dealt to them) | `python script.py` |
+| `"auto"` (default) / `"cpu"`: one CPU node | the pass on threads over the blocks (numba without the GIL, SciPy's interpolation); the tiles: 3 host threads (`stream.PREP_WORKERS`) prepare the crossings or chords and the contributions, the engine runs in XLA on 2 CPU devices and its windows are added by a numba loop parallel over skewers | `python script.py` |
+| `"gpu"`: one GPU node | the pass and the tiles' preparation on the host as above (4 preparing threads); the engine on the GPU (several GPUs of one node: `devices=config.devices("gpu")`, the chunks dealt to them) | `python script.py` |
 | `"mpi-cpu"`: several CPU nodes | one MPI rank per node (or per socket), threads within it (the node's cores divided by its ranks: the pass's, numba's and XLA's) | `srun -N 4 --ntasks-per-node=1 --cpus-per-task=32 python script.py` |
 | `"mpi-gpu"`: several GPU nodes | one rank per GPU, which sees only its GPU (`CUDA_VISIBLE_DEVICES` from its local rank) and its share of the cores | `srun -N 2 --ntasks-per-node=4 --gpus-per-task=1 --cpus-per-task=8 python script.py` |
 
@@ -354,7 +358,8 @@ and mpi4jax are not used: the exchange is host data and the tiles are independen
 On one node MPI only divides the same cores, so it does not speed the run up; across nodes each rank adds its node's
 cores (or GPUs) and disks to the tiles and to the read. *Extrapolation, not measured here:* with N nodes the tiles take
 about 1/N of the time (they are independent and balanced), the pass about 1/N when the file system serves N readers at
-full speed, plus the exchange of ~64-88 bytes per needed cell (cells near the strips' edges go to two ranks).
+full speed, plus the exchange of ~56-72 bytes per needed cell, the ids included (cells near the strips' edges go to two
+ranks).
 
 
 ## 7. Limits and ideas
@@ -364,16 +369,25 @@ full speed, plus the exchange of ~64-88 bytes per needed cell (cells near the st
 - **The pass is bound by the disk.** Cold, TNG50-2 reads at 2.5 GB/s: ~50 s for every page, which the pass reaches from
   ~256 skewers on. Below that it reads the geometry of every cell (38 GB) and the other datasets of a few rows; a
   spatially sorted snapshot, or an index of the cells by region, would read less.
-- **Memory grows with the cells within reach.** The store holds 88 bytes per needed cell with two physics
-  configurations (61 GB at 256², 58% of the cells): 512² would need nearly every cell, ~110 GB, above this machine's
-  125 GB with the rest of the run. One configuration per pass (16 bytes per cell less), float32 positions relative to
-  the tile, or tiles processed as they complete would lower it.
+- **Memory grows with the cells within reach.** The store holds 32 bytes per needed cell, 16 per physics
+  configuration (Lyα + Si III) and 4 per (cell, tile) pair (it held 48, 16 and 8 until 2026-11: the full velocity
+  vector and the ids, int64 pairs). With one configuration (H I): TNG50-2 at 256² 30.6 GB (was 44.5), at 512² 44.3 GB
+  (was 64.6; 83% of the cells); the run's peak 38-39 and 53 GB (was 60 and 87). The peak no longer comes from the
+  temporaries: the pass's reach test kept 32 bytes per (cell, skewer) pair on each of its 32 threads (30-39 GB on
+  TNG50-3 and TNG50-4 at 512², whose large cells reach tens of skewers each: out of memory at 1024²), and the
+  assembly sorted the (cell, tile) pairs with 28 bytes per pair beside the store (20 GB at 512²). float32 positions
+  relative to the tile (12 bytes per cell less) would change the crossings beyond rounding; tiles processed as they
+  complete would lower it further.
 - **The GPU entry and the host.** On a GPU the engine's own host side (the window plan, the dispatch of the chunks) was
   half of its time per tile (TNG50-4, 1,024 skewers: 0.28 s, of which the window levels 0.11 s and the transfers of ~10
   arrays per chunk 0.1 s). The window levels are now one numba loop (0.079 → 0.002 s for Lyα, the same levels) and each
   chunk is one float and one integer transfer: the GPU's τ of 64² TNG50-4 skewers takes 0.8 s instead of 1.4 s (matched:
-  3.4 s instead of 3.8 s). The tiles' preparation (crossings 0.14 s, contributions 0.07 s per tile, on three threads
-  while the engine runs) is below the engine's time, so moving it to the device would not shorten the run here.
+  3.4 s instead of 3.8 s). On TNG50-4 the tiles' preparation (crossings 0.14 s, contributions 0.07 s per tile) is below
+  the engine's time. On TNG50-2 it is not: a tile holds 4-17 M candidate cells (512² to 128²) and its preparation took
+  3-4 s, against 0.6 s of GPU engine, so the GPU waited for three host threads. Building the contributions from the
+  crossed cells only (about 1.3 M per tile) and a fourth thread on a GPU (`stream.PREP_WORKERS`) shorten the tiles of
+  256² from 78-85 s to 60 s; more threads add memory (~1 GB per tile in preparation) without speed, the GPU's own
+  dispatch on the host being then the limit.
 - **The matched mode** keeps fake_spectra's per-cell walk (`tautail`), which costs 6.3 ms per skewer, 1.7× the default
   engine; it exists to reproduce fake_spectra, not to be fast.
 - **The accuracy target's literal reference.** Against the earlier default at 0.125 km/s in float64, the new default
