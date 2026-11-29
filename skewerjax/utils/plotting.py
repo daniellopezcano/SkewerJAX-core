@@ -2270,7 +2270,10 @@ def _draw_cells_3d(
     poly = [q for fc in faces for q in fc]
     fcol = np.repeat(np.asarray(rgba, dtype=float), [len(fc) for fc in faces], axis=0)
     fcol[:, 3] = alpha
-    ax.add_collection3d(Poly3DCollection(poly, facecolors=fcol, edgecolors=FG, linewidths=0.7))
+    # autolim=False: the limits are set below. Matplotlib >= 3.11 autoscales over the faces padded to a common number of
+    # vertices with uninitialised memory (faces of different sizes: the Voronoi polyhedra), which can hold NaN or inf
+    # ("Axis limits cannot be NaN or Inf", depending on what the memory held before)
+    ax.add_collection3d(Poly3DCollection(poly, facecolors=fcol, edgecolors=FG, linewidths=0.7), autolim=False)
     ax.plot(*np.asarray(path).T, color=path_color or FG, lw=2.6, label="skewer")
     ax.scatter(*np.asarray(g).T, s=22, color=FG, depthshade=False, label="generating points")
     if arrows is not None:

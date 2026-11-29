@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `plotting.plot_gas_cells` and `plot_deposition_cells` (`_draw_cells_3d`) no longer fail at random with matplotlib
+  >= 3.11 ("Axis limits cannot be NaN or Inf"): the 3D cells are added with `autolim=False` (the limits are set
+  explicitly), since matplotlib 3.11 autoscales over the faces padded with uninitialised memory when they have
+  different numbers of vertices (the Voronoi polyhedra). The figures are unchanged.
 - The stream route's memory (tau unchanged: bit-identical on the CPU, default and matched modes, float32 and
   float64; the GPU's tau is not bit-reproducible from run to run, before as after). Peak memory, TNG50-2 along y: 87 ->
   53 GB at 512^2 skewers, 60 -> 38-39 GB at 256^2, 27 -> 19-21 GB at 128^2 (CPU and GPU); at 512^2 TNG50-3 35 -> 13 GB,
