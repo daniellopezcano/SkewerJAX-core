@@ -205,9 +205,18 @@ class StreamStore:
 # --------------------------------------------------------------------------- tiles
 def tile_skewers(paths: cx.StraightPaths, tile_size: int) -> np.ndarray:
     """(N_sk,) the tile of every axis-aligned skewer: squares of the skewers' plane holding about ``tile_size`` skewers
-    each (a G x G grid over the box, G = ceil(sqrt(N_sk / tile_size)))."""
+    each (a G x G grid over the box, G = ceil(sqrt(N_sk / tile_size))), and never more than ``tile_size``.
+
+    The grid is sized for skewers spread over the whole plane. Skewers clustered in part of it (a strip, a corner, the
+    skewers of a lattice that a coarser one does not hold, split into passes) fall in a few squares, each of which
+    would hold many times ``tile_size`` skewers: one tile of 21,845 skewers, whose FFT scratch (4 GB) overflowed the
+    GPU. A square above ``tile_size`` is cut into ceil(count / tile_size) compact pieces, halved at the median of its
+    wider side again and again (``_bisect``); its pieces take consecutive ids. A square at or below ``tile_size`` is
+    unchanged: the tiles of a lattice of the box are the squares as before whenever none holds more (an n x n lattice and a
+    tile_size of 4^k, e.g. the default 1024); with other sizes, a square a little above it is halved."""
+    tile_size = max(int(tile_size), 1)
     n = len(paths)
-    G = max(1, int(np.ceil(np.sqrt(n / max(int(tile_size), 1)))))
+    G = max(1, int(np.ceil(np.sqrt(n / tile_size))))
     ax = paths.axis
     a0, a1 = [k for k in range(3) if k != ax]
     box = paths.box
@@ -221,7 +230,29 @@ def tile_skewers(paths: cx.StraightPaths, tile_size: int) -> np.ndarray:
         w0, w1 = max(np.ptp(c0), 1e-12) / G * (1 + 1e-9), max(np.ptp(c1), 1e-12) / G * (1 + 1e-9)
     t = np.clip(((c0 - lo0) // w0).astype(np.int64), 0, G - 1) * G + np.clip(((c1 - lo1) // w1).astype(np.int64), 0, G - 1)
     _, inv = np.unique(t, return_inverse=True)  # consecutive tile ids
-    return np.ravel(inv).astype(np.int32)
+    inv = np.ravel(inv)
+    counts = np.bincount(inv)
+    if n == 0 or counts.max() <= tile_size:
+        return inv.astype(np.int32)
+    out, nxt = np.empty(n, np.int64), 0
+    order = np.argsort(inv, kind="stable")
+    for idx in np.split(order, np.cumsum(counts)[:-1]):
+        for piece in _bisect(idx, c0, c1, tile_size):
+            out[piece], nxt = nxt, nxt + 1
+    return out.astype(np.int32)
+
+
+def _bisect(idx: np.ndarray, c0: np.ndarray, c1: np.ndarray, cap: int) -> list:
+    """The skewers ``idx`` (positions ``c0``, ``c1`` on the plane, within one square of the grid) in k = ceil(len / cap)
+    compact pieces of at most ``cap``: halved across the wider side, the first half holding floor(k / 2) / k of them."""
+    n = len(idx)
+    if n <= cap:
+        return [idx]
+    k = -(-n // cap)
+    a, b = c0[idx], c1[idx]
+    order = np.lexsort((b, a)) if np.ptp(a) >= np.ptp(b) else np.lexsort((a, b))
+    m = n * (k // 2) // k  # ceil(m / cap) <= k // 2 and ceil((n - m) / cap) <= k - k // 2: k pieces in all
+    return _bisect(idx[order[:m]], c0, c1, cap) + _bisect(idx[order[m:]], c0, c1, cap)
 
 
 # --------------------------------------------------------------------------- memory

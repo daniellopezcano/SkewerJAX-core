@@ -1092,6 +1092,37 @@ def test_tiles_partition_the_skewers():
     assert np.all(one == 0)
 
 
+@pytest.mark.parametrize("where", ["strip", "corner", "extension"])
+def test_tiles_of_clustered_skewers_hold_at_most_tile_size(where):
+    """Skewers clustered in part of the plane (the grid of ``tile_skewers`` is sized for the whole box, so they fall in
+    a few of its squares): no tile above ``tile_size``, the fewest tiles that allows per square (ceil(count / size)),
+    consecutive ids, and compact tiles (halves of halves of the square, not strips across it)."""
+    box, size, n = 10.0, 16, 32
+    X, Z = S.nested_grid(n, box)
+    i, j = np.round(X * n / box - 0.5).astype(int), np.round(Z * n / box - 0.5).astype(int)
+    if where == "strip":  # one pass of a lattice: a band of the box
+        sel = i < n // 8
+    elif where == "corner":
+        sel = (i < n // 4) & (j < n // 4)
+    else:  # the skewers of 32^2 that 16^2 does not hold, the first quarter of them (one pass of an extension)
+        sel = (i % 2 == 1) | (j % 2 == 1)
+        sel &= np.cumsum(sel) <= sel.sum() // 4
+    X, Z = X[sel], Z[sel]
+    paths = cx.StraightPaths(np.column_stack([X, 0 * X, Z]), np.tile([0.0, 1.0, 0.0], (X.size, 1)), np.full(X.size, box), box, 1)
+    G = int(np.ceil(np.sqrt(X.size / size)))
+    square = np.floor(X / (box / G)).astype(int) * G + np.floor(Z / (box / G)).astype(int)
+    assert np.bincount(square).max() > 2 * size  # the squares of the grid alone: tiles of several times tile_size
+    tile = stream.tile_skewers(paths, size)
+    counts = np.bincount(tile)
+    assert set(np.unique(tile)) == set(range(tile.max() + 1)) and counts.max() <= size
+    assert tile.max() + 1 == sum(-(-c // size) for c in np.bincount(square) if c)
+    for k in range(tile.max() + 1):
+        m = tile == k
+        assert np.unique(square[m]).size == 1  # a piece of one square
+        side = max(np.ptp(X[m]), np.ptp(Z[m])) / (box / n)  # in lattice spacings
+        assert side <= 2 * np.sqrt(counts[k]), (k, side, counts[k])  # compact: not a strip of the square
+
+
 def _setup(n=6):
     reader = ArepoHDF5Reader(snapshot_dir("TNG50-4"), 25)
     H = reader.header
@@ -1123,6 +1154,24 @@ def test_every_tile_holds_every_cell_within_reach():
             r = slice(ref.start[s], ref.start[s + 1])
             assert np.array_equal(store.ids[idx][got.cell[a]], np.asarray(gas.ids)[ref.cell[r]]), (k, s)
             np.testing.assert_allclose(got.s_lo[a], ref.s_lo[r], rtol=0, atol=1e-6)  # float32 sizes in the store
+
+
+@pytest.mark.tng
+def test_tau_of_clustered_skewers_does_not_depend_on_their_tiles():
+    """Skewers in a corner of the box (36 of a 24^2 lattice), in one tile (``tile_size=36``) or in the nine pieces of at
+    most four that ``tile_skewers`` cuts the one square of its 3 x 3 grid into (``tile_size=4``): the same tau."""
+    reader, H, _ = _setup()
+    X, Z = S.nested_grid(24, H.box_cMpc)
+    sel = (X < H.box_cMpc / 4) & (Z < H.box_cMpc / 4)
+    cofm = np.column_stack([X[sel], np.zeros(sel.sum()), Z[sel]])
+    paths, frame = stream.box_skewers(cofm, S.AXIS, H.box_cMpc, H.cosmology(), H.a)
+    tile = stream.tile_skewers(paths, 4)
+    assert len(paths) == 36 and tile.max() + 1 == 9 and np.bincount(tile).max() <= 4
+    nb, dv = H.pixel_grid(4.0)
+    v = (np.arange(nb) + 0.5) * dv
+    one = np.asarray(stream.stream_optical_depth(reader, paths, frame, v, LINES, tile_size=36), np.float64)
+    nine = np.asarray(stream.stream_optical_depth(reader, paths, frame, v, LINES, tile_size=4), np.float64)
+    np.testing.assert_allclose(nine, one, rtol=tol(1e-12, 1e-6), atol=0)
 
 
 @pytest.mark.tng

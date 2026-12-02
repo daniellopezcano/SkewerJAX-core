@@ -186,8 +186,8 @@ pass). The fused loops take 30 ns per cell on 8 threads (8 s at 128²), so the p
 
 **Options.** `simulations.snapshot_optical_depth(..., strategy=)`: "stream" for axis-aligned straight skewers,
 "gather" (the k-d tree selection followed by `core.compute_optical_depth`) for any path, "auto" (default) takes the
-first when it applies. `tile_size` sets the skewers per tile (the memory of one tile against the fixed cost per tile),
-`threads` the threads of the pass.
+first when it applies. `tile_size` sets the skewers per tile (the memory of one tile against the fixed cost per tile; a tile never holds
+more, also when the skewers are clustered in part of the box), `threads` the threads of the pass.
 
 
 ### D4. The matched mode on the same route

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `stream.tile_skewers` never puts more than `tile_size` skewers in a tile. Its G x G grid is sized for skewers over
+  the whole box, so skewers clustered in part of it (a band, a corner, one pass of the skewers that extend a lattice)
+  fell in a few squares of many times `tile_size`: one tile of 21,845 skewers (tile_size 1024) in a pass extending
+  TNG50-2 from 512^2 to 1024^2, whose cuFFT scratch (4.1 GB) overflowed the GPU. A square above `tile_size` is now cut
+  into ceil(count / tile_size) compact pieces (halved at the median of its wider side, recursively; `stream._bisect`),
+  with consecutive ids. The tiles of an n x n lattice with tile_size 4^k (the default 1024) are unchanged; tau does not
+  depend on the tiles (`test_tau_of_clustered_skewers_does_not_depend_on_their_tiles`).
 - `plotting.plot_gas_cells` and `plot_deposition_cells` (`_draw_cells_3d`) no longer fail at random with matplotlib
   >= 3.11 ("Axis limits cannot be NaN or Inf"): the 3D cells are added with `autolim=False` (the limits are set
   explicitly), since matplotlib 3.11 autoscales over the faces padded with uninitialised memory when they have
