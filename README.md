@@ -8,7 +8,11 @@ container, Voronoi gas cells (`core.Cells`), and one route takes them to τ: the
 exact crossings with it (or sampled pieces), each absorbing with its Voigt profile integrated over the line centres it
 spans, summed by a windowed engine with the far Lorentz wings by FFT. The light-cone geometry is exact (a(x) integrated
 along each skewer, exact detuning), and every choice of fake_spectra is an option (top-hat chords, its frame, its
-constants, its per-cell early stop), so that the two codes can be compared one switch at a time.
+constants, its per-cell early stop), so that the two codes can be compared one switch at a time. The matched mode
+(`simulations.modes`), every option at fake_spectra's value, follows a stated version of fake_spectra: `"matched"`
+follows bee01c8 (its pull request 77: the whole column of each chord on a trapezoid of `absorber_ngrid` points, the
+species masses A m_u, the self-shielding fit at 0.76 ρ/m_p, `tautail` / 1000 for the metal lines), and `"matched_v0"`
+keeps 2aebe44, the version before it, so that earlier results stay reproducible.
 
 It is written in JAX: the containers are pytrees, the τ sum works under `jit`, `vmap` and `grad`, on CPUs and GPUs,
 float32 by default and float64 on request (`docs/precision.md`). For many skewers through a snapshot, a streaming route
@@ -47,8 +51,9 @@ python -m ipykernel install --user --name sjx-core --display-name sjx-core    # 
 ```
 
 `environment.yml` pins the validated versions (JAX 0.6.2 with the CUDA 12 plugin, numba, NumPy 1.26, and openmpi with
-mpi4py for several processes); JAX runs on the CPU unless `JAX_PLATFORMS=cuda,cpu`, and a GPU is optional. Without
-conda, in a Python 3.11 environment:
+mpi4py for several processes). A GPU is optional: the notebooks, the tests and `check.py` run JAX on the CPU unless
+`JAX_PLATFORMS=cuda,cpu` is set, while a script of your own uses the GPU whenever JAX sees one. Without conda, in a
+Python 3.11 environment:
 
 ```bash
 pip install -e .                          # the package (JAX on the CPU)
@@ -79,7 +84,7 @@ tau = stream.snapshot_optical_depth(reader, bundle, v, lines)  # rank 0: tau (N_
 ## How to verify
 
 Three kinds of check (`docs/testing.md` explains each test, its reference and tolerance, and how to run everything):
-`tests/check.py`, a 30-second smoke test of the install and the whole chain; the pytest suite (`tests/test_*.py`, 238
+`tests/check.py`, a 30-second smoke test of the install and the whole chain; the pytest suite (`tests/test_*.py`, 256
 tests), which checks every stage against closed forms, brute-force references and fake_spectra's rules, in float32
 and float64 (markers `slow`, `tng`: needs the TNG50-4 snapshots, `gpu`, `mpi`: several MPI ranks on localhost); and
 `scripts/cluster/validate_parallel.py`, which checks the MPI settings across the nodes of a cluster.
@@ -139,9 +144,10 @@ i9-13900KF (32 threads), CPU.
 | `05_simulation_outputs` | the snapshot reader, the selection, the per-cell gas physics, the snapshot as `Cells` | 6 s | TNG50-4 | 05_simulation_outputs |
 | `06_voigt_and_line_profiles` | the Voigt modes (Harris, ExoJAX) and the line profiles | 6 s | — | 06_voigt_and_line_profiles |
 | `10_visualizations` | one TNG50-4 skewer step by step: the outputs, the cells crossed, the fields, the profiles, τ and F by stretch, the frames | 15 s | TNG50-4 | 00_quickstart_step_by_step (§1–5) |
+| `11_halo_sightlines` | an animation (GIF): three Lyα sightlines through the most massive halo of TNG50-2 at z = 3 (through the centre, at R200 and at 2 R200), the H I around it seen by a camera that orbits the halo, and the flux each sightline absorbs as the light crosses it: a DLA, a Lyman-limit system and a partial one; the frames (PNG) and the GIF go to `notebooks/_outputs/` | 3.5 min | TNG50-2 (snapshot 25 and its group catalogue) | — |
 | `07_pipeline_stream` | the stream pipeline step by step (straight skewers along an axis): the plan, host and device, the inputs and the exact line centre, buckets and tiles, the pass and the reach test, the gas physics, the store, candidates and the lower envelope, the cells in 3D, the contributions of one skewer derived from the exact integral, the integrated profile, windows and far wings by FFT on the pixels, the sum, the periodic wrap on the pixels, the spectra in three frames | 45 s | TNG50-4 | — |
 | `08_pipeline_gather` | the same sections, gather pipeline (oblique straight skewers, curved paths): the k-d tree and the grid of distance bounds, the selection step by step, all cells at once, the dual-segment pieces for every skewer (what changes from the crossings, and by how much), the Voronoi cells and the pieces in 3D, their contributions and sum, the wrap on the ring, the spectra | 30 s | TNG50-4 | — |
-| `09_pipeline_matched` | the same sections, matched pipeline (fake_spectra's calculation on the stream route): the snapshot frame, the matched gas physics, spheres and chords, the sum derived from the spheres (quadrature, one contribution per chord, pixel average, walk), the per-cell engine and its walk on the pixels, the periodic wrap, the spectrum | 35 s | TNG50-4 | — |
+| `09_pipeline_matched` | the same sections, matched pipeline (fake_spectra's calculation on the stream route): the snapshot frame, the matched gas physics, spheres and chords, the sum derived from the spheres (quadrature, one contribution per chord, pixel average, walk), the per-cell engine and its walk on the pixels, the periodic wrap, the spectrum; the two versions of fake_spectra (matched: bee01c8, matched_v0: 2aebe44) at each stage where they differ, and their spectra | 80 s | TNG50-4 | — |
 
 ## Pipeline
 
@@ -180,7 +186,7 @@ flowchart LR
 ```
 SkewerJAX-core/
   skewerjax/          the package (below)
-  notebooks/          the notebooks 00-10 (outputs cleared; the table above)
+  notebooks/          the notebooks 00-11 (outputs cleared; the table above); _outputs/: what they write (not versioned)
   tests/              check.py, the pytest suite, its helpers, the MPI tests' worker and the diagnostic figures
                       (pytest --figures: tests/_figures/, not versioned) (docs/testing.md)
   docs/               performance.md, precision.md, testing.md (the table above)
@@ -222,7 +228,7 @@ skewerjax/                    # SkewerJAX: absorption along skewers (tau, F = ex
 │   ├── grf.py                # Toy field source: power-law Gaussian random fields (``PowerLawGRF``) in 1D, 2D and …
 │   ├── host_physics.py       # The gas physics of ``gas_physics`` fused for the host: the same values, one loop …
 │   ├── maps.py               # Maps of the gas for figures: the projection of a slab of a snapshot, streamed in …
-│   ├── modes.py              # The two modes of the streaming route on a snapshot, the lattices of skewers of the …
+│   ├── modes.py              # The modes of the streaming route on a snapshot, the lattices of skewers of the …
 │   ├── readers.py            # Snapshot readers (layer 1): format-specific HDF5 I/O and units, NumPy only
 │   ├── selection.py          # Cell selection (layer 4): streaming k-d tree selection of the gas cells of a …
 │   ├── snapshot_cells.py     # The snapshot as gas cells, without skewers: the cells of a region of the box after …
@@ -234,7 +240,7 @@ skewerjax/                    # SkewerJAX: absorption along skewers (tau, F = ex
     ├── dag.py                # The architecture of SkewerJAX as data: one specification of the dependency graph …
     ├── paths.py              # Where SkewerJAX looks for data that is not part of the package, overridable by an …
     ├── pipeline_plots.py     # The figures of the pipeline notebooks: 07 (the stream route), 08 (the gather …
-    └── plotting.py           # Shared plotting style and the figures of the core notebooks (00-06, 10, and the …
+    └── plotting.py           # Shared plotting style and the figures of the core notebooks (00-06, 10, 11, and …
 ```
 <!-- END tree -->
 

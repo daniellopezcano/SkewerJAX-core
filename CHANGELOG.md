@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- The matched mode follows fake_spectra bee01c8 (the head of its pull request 77), and the earlier one stays available
+  as `"matched_v0"` (fake_spectra 2aebe44), so that earlier results remain reproducible. `simulations.modes`:
+  `MODES = ("default", "matched", "matched_v0")`, `FAKE_SPECTRA` (the commit of each), `FAKE_SPECTRA_CHANGES` (each
+  option PR 77 changed, with its old and new values), `MATCHED_V0_CELLS`, `MATCHED_V0_PIECES`, `mode_cells(mode)`,
+  `matched_tau(..., version=)`; `mode_options` gives the version as `"fake_spectra"` (None for the default). The default
+  mode is unchanged, and so is the meaning of every existing option value (the frozen matched preset of
+  SkewerJAX-convergence is 2aebe44's, matched_v0). What PR 77 changed, as new option values:
+  - chords: `chord_quadrature="trapezoid"` (new; "interior", the default, is 2aebe44's 7 points):
+    `core.crossings.absorber_ngrid` intervals per chord and species, max(8, ceil(2 v_high / b)) doubled for the top
+    hat and Voronoi and capped at 256, and the ngrid + 1 points with the trapezoid's weights (`trapezoid_points`), so
+    the whole column (2aebe44's 7 interior points of weight 1/8 held 7/8 of it). `chord_weight` None (was 1/8). In
+    `absorbers.chord_contributions` (one contribution per chord, `LineContributions.ngrid`; the per-cell kernel
+    generates the points, in kernels of 2^m + 1 slots), `cell_pieces` / `compute_optical_depth` and
+    `stream.tiles_optical_depth`;
+  - species masses: `mass_unit="amu"` (was "proton": densities + 0.73 %) and `b_constants="fake_spectra_amu"` (k_B
+    and A m_p / 1.007276 in b);
+  - self-shielding: `x_HI_model="fake_sf_nH"` (new; the Rahmati fit at 0.76 ρ/m_p, the threshold unchanged; "fake_sf"
+    is 2aebe44's, at ρ/m_p), in `gas_physics` and the fused `host_physics`;
+  - early stop: `tautail_metals=1e-10` (new, `compute_optical_depth`, `tiles_optical_depth`;
+    `optical_depth.line_tautails`) for the lines of mass > 4.5 amu, `tautail` 1e-7 for H.
+  On a uniform field the Lyα column of matched is 8/7 m_p/m_u = 1.1511731 times matched_v0's (to 1e-12); on TNG50-4
+  (32^2 skewers) the integral of τ 1.15078 (Lyα; the self-shielding change lowers it) and 1.15117 (Si III), the mean Lyα
+  flux 0.5331 (matched_v0 0.5614).
+- Fix: the windowed engine (`tau_engine.window_plan`) expands chord contributions into their points
+  (`LineContributions.expand_chords`). It ignored `spacing`, so `stream.tiles_optical_depth(pieces="chords")` with
+  neither `tautail` nor `pixel_average` (a matched option switched off one at a time) summed each chord as one point
+  at its middle, with the amplitude of all its points; the per-cell engine (the matched mode) was right.
+  `test_chord_routes_agree` checks the windowed engine against the expanded points.
+- `pipeline_plots.plot_chord`, `plot_contributions` and `plot_chords` draw either quadrature (`ngrid`,
+  `chord_offsets`). Notebook 09 follows bee01c8 and compares the two
+  versions; `docs/performance.md` D4, `docs/precision.md` and `docs/testing.md` say which version each measurement is.
+  Tests: `absorber_ngrid` (minimum, doubling, cap), the whole column of a top-hat or Voronoi chord, every species its
+  own points, a wide particle against its exact profile, the chord routes against each other, `tautail_metals`, the
+  versions of the modes, and matched against matched_v0 on a uniform field.
+- Notebook `11_halo_sightlines` (new): an animation of three Lyα sightlines through the most massive halo of TNG50-2 at
+  z = 3 (through the centre, at R200 and at 2 R200: a DLA, a Lyman-limit system and a partial one), with the H I around
+  the halo seen by a camera that orbits it and, below, the flux each sightline has absorbed so far
+  (`tau_by_path_bins`, summed from the far end as the light travels); it writes the frames (PNG) and a GIF to
+  `notebooks/_outputs/11_halo_sightlines/` (ignored by git). Behind it: `simulations.camera_basis` and
+  `simulations.projected_column` (the column density of a set of cells seen by a camera in any direction, every cell
+  spread by a Gaussian of its own size), `plotting.plot_halo_sightlines` (one frame) and `plotting.column_cmap`.
 - `stream.tile_skewers` never puts more than `tile_size` skewers in a tile. Its G x G grid is sized for skewers over
   the whole box, so skewers clustered in part of it (a band, a corner, one pass of the skewers that extend a lattice)
   fell in a few squares of many times `tile_size`: one tile of 21,845 skewers (tile_size 1024) in a pass extending
@@ -9,6 +50,9 @@
   into ceil(count / tile_size) compact pieces (halved at the median of its wider side, recursively; `stream._bisect`),
   with consecutive ids. The tiles of an n x n lattice with tile_size 4^k (the default 1024) are unchanged; tau does not
   depend on the tiles (`test_tau_of_clustered_skewers_does_not_depend_on_their_tiles`).
+- The windowed engine's scatter-add on the GPU (`tau_engine._window_kernel`) casts the contributions to the dtype of
+  τ explicitly. With `jax_enable_x64` on and the float32 policy (as in the tests), JAX warned that it will refuse
+  the implicit cast; τ is unchanged.
 - `plotting.plot_gas_cells` and `plot_deposition_cells` (`_draw_cells_3d`) no longer fail at random with matplotlib
   >= 3.11 ("Axis limits cannot be NaN or Inf"): the 3D cells are added with `autolim=False` (the limits are set
   explicitly), since matplotlib 3.11 autoscales over the faces padded with uninitialised memory when they have

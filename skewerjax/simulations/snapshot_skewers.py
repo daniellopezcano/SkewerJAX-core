@@ -45,10 +45,10 @@ class ExtractionOptions:
         (spheres of radius V^(1/3), fake_spectra) or "voronoi_crossings" (opt-in: the exact intersections of the
         path with the cells, one interval per cell crossing, ``SimulationSkewers.crossings``, each split so that its
         velocity width is <= 0.25 b; ``absorbers.absorbers_from_crossings``).
-    mass_unit : "amu" (A m_u) or "proton" (A m_p, fake_spectra) in n_X = rho X / (A m).
+    mass_unit : "amu" (A m_u; fake_spectra bee01c8) or "proton" (A m_p, fake_spectra 2aebe44) in n_X = rho X / (A m).
     T_constants : "codata" or "fake_spectra" (its m_p, k_B) in T = (gamma - 1) mu m_p u / k_B.
-    x_HI_model : "stored_sf" (stored; star-forming cells recomputed), "stored", "fake_sf"
-        (fake_spectra's default, ``sf_neutral=True``) or "rahmati_all" (``gas_physics.neutral_fraction``).
+    x_HI_model : "stored_sf" (stored; star-forming cells recomputed), "stored", "fake_sf_nH" (fake_spectra bee01c8's
+        default, ``sf_neutral=True``), "fake_sf" (2aebe44's) or "rahmati_all" (``gas_physics.neutral_fraction``).
     cloudy_density : "hydrogen" (hden = n_H) or "fake_spectra" (0.774132 rho / m_p); metals only.
     cloudy_interpolation : "linear" (bilinear in log f) or "cubic" (fake_spectra); metals only.
     """
@@ -69,7 +69,8 @@ class IntegrationOptions:
     """Evaluation of the optical-depth integral (layer 6). Defaults: SkewerJAX.
 
     frame : "exact" (a(x) along the path from the cosmology) or "snapshot" (one a, linear Hubble flow, fake_spectra's).
-    b_constants : the constants of the thermal width, "codata" or "fake_spectra" (``core.compute_optical_depth``).
+    b_constants : the constants of the thermal width, "codata", "fake_spectra_amu" (fake_spectra bee01c8) or
+        "fake_spectra" (2aebe44) (``core.compute_optical_depth``).
     detuning : "exact" (nu = (c / lambda) expm1(-dv / c)) or "linear" (fake_spectra).
     dtype : None (the package's precision policy, ``skewerjax.config``: float32 unless set) or "float32" / "float64".
     a_eff : None (default: a_p^-2 of every piece) or a scalar, the effective scale factor of the comoving-to-physical

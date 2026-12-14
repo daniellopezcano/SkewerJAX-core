@@ -1,13 +1,23 @@
-"""The two modes of the streaming route on a snapshot, the lattices of skewers of the studies, and the accuracy of the
+"""The modes of the streaming route on a snapshot, the lattices of skewers of the studies, and the accuracy of the
 midpoint option against the integrated crossings.
 
 * **default**: the package's choices (Voronoi cell crossings, the profile integrated over each crossing, the exact frame;
   the gas physics of ``DEFAULT_CELLS``);
-* **matched**: fake_spectra's value of every option (``MATCHED_CELLS``, ``matched_tau``: its chords and their weights, its
-  frame, detuning, constants, per-cell early stop ``tautail`` and pixel average). SkewerJAX-fake_spectra, notebook 12,
-  switches them one by one and compares both modes with fake_spectra itself.
+* **matched**: fake_spectra's value of every option, at the version of fake_spectra it follows (``FAKE_SPECTRA``):
+  bee01c8 (PR 77, ``MATCHED_CELLS``, ``matched_tau``): its chords and their quadrature, its frame, detuning, constants,
+  per-cell early stop ``tautail`` (/ 1000 for metal lines) and pixel average. SkewerJAX-fake_spectra switches them one by
+  one and compares the modes with fake_spectra itself;
+* **matched_v0**: the matched mode as it was before fake_spectra's PR 77, following fake_spectra 2aebe44
+  (``MATCHED_V0_CELLS``, ``matched_tau(..., version="2aebe44")``), kept so that earlier results stay reproducible. PR 77
+  changed four of the options (``FAKE_SPECTRA_CHANGES``): the chord quadrature (7 interior points of weight 1/8, 7/8 of
+  the column, -> the trapezoid on ``core.crossings.absorber_ngrid`` intervals, the whole column), the species masses
+  (A m_p -> A m_u: number densities +0.73 %, b with the same mass), ``tautail`` of the metal lines (1e-7 -> 1e-10) and
+  the density of the self-shielding fit (rho / m_p -> 0.76 rho / m_p). Every other option is unchanged. fake_spectra
+  ff5844d, the base of PR 77 (the reference of SkewerJAX-fake_spectra's earlier results), has 2aebe44's options: between
+  the two fake_spectra moved to float64 and changed its neighbour search, which are not options of this mode.
 
-``mode_options`` gives the options of ``stream.tiles_optical_depth`` for each. ``nested_grid`` lays the skewers along y
+``mode_options`` gives the options of ``stream.tiles_optical_depth`` for each, with the version of fake_spectra
+(``"fake_spectra"``, None for the default), and ``mode_cells`` the gas physics. ``nested_grid`` lays the skewers along y
 on x, z = (i + 1/2) L / n by default (the centres of the squares of the lattice), or with ``offset=0`` on x, z = i L / n,
 so that every grid holds the coarser ones and the reference skewer (L/4, L/4) (``reference_index``) belongs to every grid
 with n a multiple of 4. ``midpoint_accuracy`` measures the error and the cost of the midpoint
@@ -25,17 +35,29 @@ import numpy as np
 LINE_IDS = ("HI-LyA", "SiIII-1206")
 AXIS = 2  # the skewers along y (fake_spectra's axis 2)
 REFERENCE = (0.25, 0.25)  # the reference skewer (x, z) / L (SkewerJAX-fake_spectra, notebook 12)
+MODES = ("default", "matched", "matched_v0")
+FAKE_SPECTRA = {"matched": "bee01c8", "matched_v0": "2aebe44"}  # the fake_spectra commit each matched mode follows
+FAKE_SPECTRA_CHANGES = {  # option: (2aebe44's value, bee01c8's value): what fake_spectra's PR 77 changed
+    "mass_unit": ("proton", "amu"),
+    "x_HI_model": ("fake_sf", "fake_sf_nH"),
+    "chord_quadrature": ("interior", "trapezoid"),
+    "chord_weight": (1.0 / 8.0, None),
+    "b_constants": ("fake_spectra", "fake_spectra_amu"),
+    "tautail_metals": (None, 1e-10),
+}
 DEFAULT_CELLS = dict(
     mass_unit="amu", T_constants="codata", x_HI_model="stored_sf", cloudy_density="hydrogen", cloudy_interpolation="linear"
 )
-MATCHED_CELLS = dict(
-    mass_unit="proton",
+MATCHED_CELLS = dict(  # fake_spectra bee01c8
+    mass_unit="amu",
     T_constants="fake_spectra",
-    x_HI_model="fake_sf",
+    x_HI_model="fake_sf_nH",
     cloudy_density="fake_spectra",
     cloudy_interpolation="cubic",
 )
-MATCHED_PIECES = dict(deposition="tophat_chords", chord_weight=1.0 / 8.0)
+MATCHED_V0_CELLS = dict(MATCHED_CELLS, mass_unit="proton", x_HI_model="fake_sf")  # fake_spectra 2aebe44
+MATCHED_PIECES = dict(deposition="tophat_chords", chord_quadrature="trapezoid", chord_weight=None)  # the gather route
+MATCHED_V0_PIECES = dict(deposition="tophat_chords", chord_quadrature="interior", chord_weight=1.0 / 8.0)
 DEFAULT_TAU = dict(
     velocity_period=False,
     voigt="harris",
@@ -52,10 +74,14 @@ DEFAULT_TAU = dict(
 MIDPOINT_SPACINGS = (0.125, 0.25, 0.5, 1.0, 2.0, 4.0)  # [km/s] the sampling of the midpoint option (block C2)
 
 
-def matched_tau(v_period: float, a_snap: float, aH: float) -> dict:
-    """The tau options of the matched mode (SkewerJAX-fake_spectra, notebook 12's matched block, with the snapshot's
-    values): one period of the box, fake_spectra's detuning, density conversion, Hubble flow, constants and per-cell
-    schemes."""
+def matched_tau(v_period: float, a_snap: float, aH: float, version: str = "bee01c8") -> dict:
+    """The tau options of the matched mode at fake_spectra ``version`` ("bee01c8", the matched mode, or "2aebe44",
+    matched_v0), with the snapshot's values: one period of the box, fake_spectra's detuning, density conversion, Hubble
+    flow, constants (``b_constants``: its k_B and species masses, ``FAKE_SPECTRA_CHANGES``) and per-cell schemes
+    (``tautail`` 1e-7, and since bee01c8 ``tautail_metals`` 1e-10 for the metal lines)."""
+    if version not in FAKE_SPECTRA.values():
+        raise ValueError(f"version must be one of {tuple(FAKE_SPECTRA.values())}, got {version!r}.")
+    new = version == "bee01c8"
     return dict(
         velocity_period=v_period,
         voigt="harris",
@@ -63,21 +89,38 @@ def matched_tau(v_period: float, a_snap: float, aH: float) -> dict:
         a_eff=a_snap,
         hubble_flow="linear",
         aH_ref=aH,
-        b_constants="fake_spectra",
+        b_constants="fake_spectra_amu" if new else "fake_spectra",
         pixel_average=True,
         tautail=1e-7,
+        tautail_metals=1e-10 if new else None,
         resolution_tolerance=None,
     )
 
 
+def mode_cells(mode: str) -> dict:
+    """The gas physics (``gas_to_cells`` options) of ``mode`` ("default", "matched", "matched_v0")."""
+    cells = dict(default=DEFAULT_CELLS, matched=MATCHED_CELLS, matched_v0=MATCHED_V0_CELLS)
+    if mode not in cells:
+        raise ValueError(f"mode must be one of {MODES}, got {mode!r}.")
+    return dict(cells[mode])
+
+
 def mode_options(mode: str, nbins: int, dv: float, H) -> dict:
-    """The tile options of an entry's mode: "default" (Voronoi crossings, the integrated profile, the exact frame) or
-    "matched" (fake_spectra's chords and every option at its value, ``matched_tau``); ``H`` the snapshot's header."""
+    """The tile options of an entry's mode: "default" (Voronoi crossings, the integrated profile, the exact frame),
+    "matched" (fake_spectra bee01c8's chords and every option at its value, ``matched_tau``) or "matched_v0" (the same at
+    fake_spectra 2aebe44); ``H`` the snapshot's header. Returns dict(config (the name of the gas physics in the store:
+    the mode), fake_spectra (the commit the mode follows, None for the default), pieces, frame, tau (the options of
+    ``stream.tiles_optical_depth``))."""
     if mode == "default":
-        return dict(config="default", pieces="crossings", frame="exact", tau=dict(velocity_period=None))
-    mt = matched_tau(nbins * dv, H.a, H.velfac_kms_per_cMpc)
+        return dict(config="default", fake_spectra=None, pieces="crossings", frame="exact", tau=dict(velocity_period=None))
+    if mode not in FAKE_SPECTRA:
+        raise ValueError(f"mode must be one of {MODES}, got {mode!r}.")
+    version = FAKE_SPECTRA[mode]
+    mt = matched_tau(nbins * dv, H.a, H.velfac_kms_per_cMpc, version=version)
     mt.pop("resolution_tolerance")
-    return dict(config="matched", pieces="chords", frame="snapshot", tau=dict(mt, profile="midpoint", chord_weight=1 / 8))
+    chords = MATCHED_PIECES if version == "bee01c8" else MATCHED_V0_PIECES
+    tau = dict(mt, profile="midpoint", **{k: v for k, v in chords.items() if k != "deposition"})
+    return dict(config=mode, fake_spectra=version, pieces="chords", frame="snapshot", tau=tau)
 
 
 def nested_grid(n: int, box: float, *, offset: float = 0.5) -> tuple:

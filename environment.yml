@@ -5,9 +5,10 @@
 #   conda activate sjx-core
 #   python -m ipykernel install --user --name sjx-core --display-name sjx-core
 #
-# JAX runs on the CPU unless JAX_PLATFORMS=cuda,cpu (the notebooks set it); the GPU is optional. openmpi and mpi4py are
-# the optional extra "mpi" (several processes: skewerjax.config.configure_parallel("mpi-cpu" | "mpi-gpu")); on a cluster,
-# use its own MPI with mpi4py built against it instead of conda-forge's openmpi.
+# The GPU is optional: the notebooks, the tests and check.py run JAX on the CPU unless JAX_PLATFORMS=cuda,cpu is set (a
+# script of your own uses the GPU whenever JAX sees one). openmpi and mpi4py are the optional extra "mpi" (several
+# processes: skewerjax.config.configure_parallel("mpi-cpu" | "mpi-gpu")); on a cluster, use its own MPI with mpi4py
+# built against it instead of conda-forge's openmpi.
 name: sjx-core
 channels:
   - conda-forge

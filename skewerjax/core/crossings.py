@@ -575,7 +575,52 @@ def straight_crossings(paths: StraightPaths, positions, sizes, *, threads: int |
 
 
 # --------------------------------------------------------------------------- top-hat chords (fake_spectra)
-CHORD_POINTS = 7  # the interior points of fake_spectra's chord quadrature: NGRID - 1 (singleabs.h L9, L102)
+# fake_spectra integrates every particle along the sightline on a grid of points (``singleabs.h``, ``SingleAbsorber``).
+# Two versions of that quadrature, both options ("chord_quadrature"):
+# * "interior" (fake_spectra 2aebe44, the matched_v0 mode): NGRID = 8 intervals, the 7 interior points only (the end
+#   points have zero weight for an SPH kernel and were skipped for every kernel), each of weight 2 z / 8, so a top hat
+#   integrated 7/8 of its column (fixed in bee01c8; reproduced by matched_v0 with chord_weight = 1/8);
+# * "trapezoid" (fake_spectra bee01c8, PR 77, the matched mode): ngrid = ``absorber_ngrid`` intervals, the ngrid + 1
+#   points i = 0..ngrid with spacing 2 v_high / ngrid, the two end points at half weight: the whole column.
+NGRID = 8  # singleabs.h: 2aebe44's intervals across a particle; bee01c8's minimum
+NGRID_MAX = 256  # singleabs.h (bee01c8): the maximum, for every kernel
+CHORD_POINTS = NGRID - 1  # the interior points of 2aebe44's quadrature (singleabs.h L9, L102)
+CHORD_QUADRATURES = ("interior", "trapezoid")
+CHORD_KERNELS = ("tophat", "voronoi", "cubic", "quintic")  # fake_spectra's kernels; the first two have a sharp edge
+
+
+def absorber_ngrid(v_high, b_kms, kernel: str = "tophat") -> np.ndarray:
+    """fake_spectra bee01c8's number of intervals across a particle (``singleabs.h:absorber_ngrid``): max(NGRID,
+    ceil(2 v_high / b)), doubled for the kernels with a sharp edge ("tophat", "voronoi"), then capped at NGRID_MAX.
+
+    v_high : half the particle's extent along the sightline in velocity [km/s] (top hat: (aH) sqrt(h^2 - r^2));
+    b_kms : the thermal width sqrt(2 k_B T / m) [km/s] (no turbulence, as fake_spectra's ``btherm``).
+    Returns int64 ngrid of the broadcast shape. b = 0 gives NGRID_MAX; v_high = b = 0 gives the minimum (C's std::max)."""
+    if kernel not in CHORD_KERNELS:
+        raise ValueError(f"kernel must be one of {CHORD_KERNELS}, got {kernel!r}.")
+    v, b = np.broadcast_arrays(np.asarray(v_high, dtype=np.float64), np.asarray(b_kms, dtype=np.float64))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.ceil(2.0 * v / b)
+    ngrid = np.maximum(float(NGRID), np.nan_to_num(ratio, nan=float(NGRID), posinf=2.0 * NGRID_MAX))
+    if kernel in ("tophat", "voronoi"):
+        ngrid = 2.0 * ngrid
+    return np.minimum(ngrid, float(NGRID_MAX)).astype(np.int64)
+
+
+def trapezoid_points(ngrid):
+    """The points of bee01c8's quadrature of chords of ``ngrid`` (n,) intervals: (index of the chord (m,), t (m,) the
+    position along the chord in units of its half length, -1..1, weight (m,) the fraction of the chord's column), with
+    m = sum (ngrid + 1): t_i = 2 i / ngrid - 1, weight 1 / ngrid (1 / (2 ngrid) at the two ends), i = 0..ngrid. The
+    weights of a chord sum to 1: the whole column."""
+    n = np.asarray(ngrid, dtype=np.int64).ravel()
+    if n.size and n.min() < 1:
+        raise ValueError(f"ngrid must be >= 1, got {int(n.min())}.")
+    counts = n + 1
+    idx = np.repeat(np.arange(n.size), counts)
+    i = np.arange(idx.size) - np.repeat(np.cumsum(counts) - counts, counts)
+    nn = n[idx].astype(np.float64)
+    end = (i == 0) | (i == n[idx])
+    return idx, 2.0 * i / nn - 1.0, np.where(end, 0.5, 1.0) / nn
 
 
 @dataclass
@@ -589,10 +634,18 @@ class Chords:
     u: np.ndarray
     z: np.ndarray
 
-    def points(self, chord_weight: float | None = None):
-        """fake_spectra's quadrature (``singleabs.h`` L100-L118): the 7 interior points s = u + z (k / 4 - 1), k = 1..7,
-        of every chord, each of length 2 z w (w: ``chord_weight``, default 1/7: the whole column; fake_spectra's 1/8):
-        (index of the chord (7n,), s [cMpc] (7n,), length [cMpc] (7n,))."""
+    def points(self, chord_weight: float | None = None, ngrid=None):
+        """fake_spectra's quadrature of every chord: (index of the chord (m,), s [cMpc] (m,), length [cMpc] (m,)).
+
+        ``ngrid`` None: 2aebe44's (``singleabs.h`` L100-L118), the 7 interior points s = u + z (k / 4 - 1), k = 1..7,
+        each of length 2 z w (w: ``chord_weight``, default 1/7: the whole column; fake_spectra 2aebe44's 1/8, 7/8 of it).
+        ``ngrid`` (n,): bee01c8's, the ngrid + 1 points s = u + z (2 i / ngrid - 1), i = 0..ngrid, of length 2 z / ngrid
+        (half at the ends): the whole column (``trapezoid_points``); ``chord_weight`` does not apply."""
+        if ngrid is not None:
+            if chord_weight is not None:
+                raise ValueError("chord_weight applies to the interior quadrature (ngrid=None), not to the trapezoid.")
+            idx, t, w = trapezoid_points(np.broadcast_to(np.asarray(ngrid, dtype=np.int64), self.z.shape))
+            return idx, self.u[idx] + self.z[idx] * t, 2.0 * self.z[idx] * w
         w = 1.0 / CHORD_POINTS if chord_weight is None else float(chord_weight)
         k = np.arange(1, CHORD_POINTS + 1) / (0.5 * (CHORD_POINTS + 1)) - 1.0
         idx = np.repeat(np.arange(self.cell.size), CHORD_POINTS)

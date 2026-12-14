@@ -81,11 +81,25 @@ PIPELINE_ROUTES = {  # per pipeline: (body, "host" / "device") of sections 1-9
         ("StreamStore: a compact\nrecord per needed cell;\nthe cells of every tile", "host"),
         ("per tile: straight_chords:\nspheres of radius h, chords\n(line_pairs with reach h)", "host"),
         ("per tile:\nchord_contributions: $v_c$,\nspacing, A, $\\sigma$, $\\gamma$", "host"),
-        ("per_cell_line_tau: 7 points,\nmidpoint, linear detuning,\npixel average, tautail walk", "device"),
+        ("per_cell_line_tau: each\nchord's points, linear\ndetuning, pixel average, walk", "device"),
         ("tiles_optical_depth: each\ntile's $\\tau$ into its rows;\none period of the box", "host"),
     ),
 }
 ROUTE_COLORS = {"stream": PALETTE["blue"], "gather": PALETTE["green"], "matched": PALETTE["red"]}
+
+
+def chord_offsets(ngrid=None):
+    """The points of one chord in units of its spacing, about its middle, and their weights (fractions of the column):
+    fake_spectra 2aebe44's 7 interior points k - 4, k = 1..7, of 1/7 (``ngrid`` None), or bee01c8's ngrid + 1 points
+    i - ngrid / 2, i = 0..ngrid, of 1 / ngrid, half at the two ends (``core.crossings.trapezoid_points``)."""
+    if ngrid is None:
+        return np.arange(1, 8) - 4.0, np.full(7, 1.0 / 7.0)
+    n = int(ngrid)
+    w = np.full(n + 1, 1.0 / n)
+    w[[0, -1]] *= 0.5
+    return np.arange(n + 1) - 0.5 * n, w
+
+
 PIECE_CYCLE = ("blue", "red", "green", "yellow", "purple", "cyan")  # one colour per piece of a stretch, in path order
 
 
@@ -761,9 +775,10 @@ def plot_chords(u, z, h, s_range, *, points=None, densities=None, figsize=(22, 1
     """The top-hat spheres of the matched pipeline along one skewer (section 6), on the stretch ``s_range`` [cMpc]:
     every cell a sphere of radius ``h`` (K,) around its generator, whose projection on the line is at ``u`` (K,) and
     whose chord has half length ``z`` (K,) = sqrt(h^2 - r^2). (a) the skewer from the side: each sphere a circle of
-    radius h centred at (u, r), cut by the line along its chord; (b) the chords, one row each, with their 7 quadrature
-    points (``points``: (K, 7) path coordinates, e.g. from ``Chords.points``); unlike the crossings, they overlap or
-    leave gaps. ``densities`` (K,): optional n of each sphere, shown as the colour of its chord. Returns (fig, axs)."""
+    radius h centred at (u, r), cut by the line along its chord; (b) the chords, one row each, with their quadrature
+    points (``points``: K sequences of path coordinates, e.g. from ``Chords.points``: fake_spectra bee01c8's ngrid + 1
+    per chord, 2aebe44's 7); unlike the crossings, they overlap or leave gaps. ``densities`` (K,): optional n of each
+    sphere, shown as the colour of its chord. Returns (fig, axs)."""
     from matplotlib.patches import Circle
 
     u, z, h = (np.asarray(x, float) for x in (u, z, h))
@@ -788,10 +803,11 @@ def plot_chords(u, z, h, s_range, *, points=None, densities=None, figsize=(22, 1
     for k, i in enumerate(inn):
         ax.plot([u[i] - z[i], u[i] + z[i]], [k, k], color=cols[k], lw=6, solid_capstyle="butt", zorder=3)
         if points is not None:
-            ax.scatter(np.asarray(points)[i], np.full(np.shape(points)[1], k), s=46, color=FG, zorder=4)
+            pk = np.asarray(points[i], float)
+            ax.scatter(pk, np.full(pk.size, k), s=46 if pk.size <= 9 else 18, color=FG, zorder=4)
     ax.set(xlim=(S0, S1), xlabel=LABELS["s"], ylabel="chord (one row each)", ylim=(-0.8, inn.size - 0.2))
     ax.set_yticks([])
-    ax.set_title("(b) the chords, with the 7 points at which each is sampled: they overlap, and may leave gaps", loc="left")
+    ax.set_title("(b) the chords, with the points at which each is sampled: they overlap, and may leave gaps", loc="left")
     return fig, axs
 
 
@@ -857,8 +873,9 @@ def plot_cells_3d(
 
 
 # --------------------------------------------------------------------------- §7 contributions of one skewer
-def _span_limits(vc, width, spacing=None, pad: float = 40.0):
-    ext = 0.5 * np.asarray(width, float) + (3.0 * np.asarray(spacing, float) if spacing is not None else 0.0)
+def _span_limits(vc, width, spacing=None, pad: float = 40.0, ngrid=None):
+    half = 3.0 if ngrid is None else 0.5 * np.asarray(ngrid, float)  # a chord's half extent, in spacings
+    ext = 0.5 * np.asarray(width, float) + (half * np.abs(np.asarray(spacing, float)) if spacing is not None else 0.0)
     return float(np.min(vc - ext)) - pad, float(np.max(vc + ext)) + pad
 
 
@@ -878,6 +895,7 @@ def plot_contributions(
     tilt=None,
     spacing=None,
     s_points=None,
+    ngrid=None,
     line: str = "HI-LyA",
     species: str = "H I",
     unit: str = "crossing",
@@ -895,8 +913,9 @@ def plot_contributions(
     part common to all the gas (grey) plus each cell's peculiar velocity: each piece spans the line centres between its
     ends, the vertical extent W of its segment; (c) the stored contribution on the velocity axis: its span W (thick
     bar) around its line centre v_c (dot), at the height of its amplitude A, and its Doppler width b on each side (thin).
-    ``spacing`` and ``s_points`` (the matched pipeline's chords): the 7 points of each at v_c + (k - 4) spacing and at
-    the path coordinates ``s_points`` (K, 7), instead of a span. Returns (fig, axs)."""
+    ``spacing`` and ``s_points`` (the matched pipeline's chords): the points of each (``chord_offsets``: bee01c8's
+    ngrid + 1 with ``ngrid`` (K,), 2aebe44's 7 without) at v_c + offset x spacing and at the path coordinates
+    ``s_points`` (K sequences), instead of a span. Returns (fig, axs)."""
     s_lo, s_hi, n, v_lo, v_hi = (np.asarray(x, float) for x in (s_lo, s_hi, n, v_lo, v_hi))
     vc, width, amp, b = (np.asarray(x, float) for x in (vc, width, amp, b))
     K = s_lo.size
@@ -907,7 +926,8 @@ def plot_contributions(
         ax.fill_between([s_lo[k], s_hi[k]], [n[k], n[k]], 1e-30, color=cols[k], alpha=0.55 if spacing is None else 0.35, lw=0)
         ax.plot([s_lo[k], s_hi[k]], [n[k], n[k]], color=cols[k], lw=3)
         if s_points is not None:
-            ax.scatter(np.asarray(s_points)[k], np.full(7, n[k]), s=28, color=FG, zorder=4)
+            sk = np.asarray(s_points[k], float)
+            ax.scatter(sk, np.full(sk.size, n[k]), s=28 if sk.size <= 9 else 12, color=FG, zorder=4)
     ax.set_yscale("log")
     ax.set(
         ylim=(n.min() / 3, n.max() * 3), ylabel=f"n of {species} [cm$^{{-3}}$]", xlabel=LABELS["s"], xlim=(s_lo.min(), s_hi.max())
@@ -919,8 +939,14 @@ def plot_contributions(
         if s_points is None:
             ax.plot([s_lo[k], s_hi[k]], [v_lo[k], v_hi[k]], color=cols[k], lw=6, solid_capstyle="butt", zorder=3)
         else:
+            off = chord_offsets(None if ngrid is None else ngrid[k])[0]
             ax.scatter(
-                np.asarray(s_points)[k], vc[k] + (np.arange(1, 8) - 4) * spacing[k], s=40, color=cols[k], edgecolors=FG, zorder=3
+                np.asarray(s_points[k], float),
+                vc[k] + off * spacing[k],
+                s=40 if off.size <= 9 else 16,
+                color=cols[k],
+                edgecolors=FG,
+                zorder=3,
             )
     if s_points is None:
         i = int(np.argmax(width))
@@ -941,7 +967,7 @@ def plot_contributions(
     ax.set(xlim=axs[0].get_xlim(), xlabel=LABELS["s"], ylabel=r"line centre $v_c$ [km s$^{-1}$]")
     ax.set_title(
         "(b) the line centre along the skewer: Hubble flow + each cell's peculiar velocity"
-        + (f": a span W per {unit}" if s_points is None else ": 7 points per chord"),
+        + (f": a span W per {unit}" if s_points is None else ": the points of each chord"),
         loc="left",
     )
     _legend(ax, loc="upper left", fontsize=FONT_MIN["legend"])
@@ -953,7 +979,15 @@ def plot_contributions(
         if spacing is None:
             ax.plot([lo_, hi_], [amp[k]] * 2, color=cols[k], lw=8, solid_capstyle="butt", zorder=3)
         else:
-            ax.scatter(vc[k] + (np.arange(1, 8) - 4) * spacing[k], [amp[k]] * 7, s=30, color=cols[k], edgecolors=FG, zorder=4)
+            off = chord_offsets(None if ngrid is None else ngrid[k])[0]
+            ax.scatter(
+                vc[k] + off * spacing[k],
+                [amp[k]] * off.size,
+                s=30 if off.size <= 9 else 12,
+                color=cols[k],
+                edgecolors=FG,
+                zorder=4,
+            )
         ax.scatter(vc[k], amp[k], s=60, color=BG, edgecolors=FG, lw=1.6, zorder=5)
     from matplotlib.lines import Line2D
 
@@ -964,20 +998,20 @@ def plot_contributions(
         tl = np.asarray(tilt, float)
         extra.append(rf"tilt G from {tl.min():.2g} to {tl.max():.2g} s/km")
     handles = [
-        Line2D([], [], color=FG, lw=8, label="span W" if spacing is None else "the 7 points"),
+        Line2D([], [], color=FG, lw=8, label="span W" if spacing is None else "the chord's points"),
         Line2D([], [], color=FG, lw=1.4, label="± Doppler width b beyond it"),
         Line2D([], [], marker="o", ls="none", mfc=BG, mec=FG, ms=9, label="line centre $v_c$"),
     ]
     handles += [Line2D([], [], ls="none", label=e) for e in extra]
     ax.set_yscale("log")
     ax.set(
-        xlim=_span_limits(vc, width + 2 * b, spacing),
+        xlim=_span_limits(vc, width + 2 * b, spacing, ngrid=ngrid),
         ylim=(amp.min() / 4, amp.max() * 4),
         xlabel=LABELS["v_dagger"],
         ylabel=f"amplitude A [GHz] ({line_label(line)})",
     )
     ax.set_title(
-        f"(c) what is stored for each {unit}: line centre, {'span' if spacing is None else 'the 7 points'} and amplitude, "
+        f"(c) what is stored for each {unit}: line centre, {'span' if spacing is None else 'the spacing of its points'} and amplitude, "
         "with its Doppler width",
         loc="left",
     )
@@ -1706,11 +1740,13 @@ def plot_dual_segments(points, s_points, pieces, *, s_range, crossings=None, fig
 
 
 # --------------------------------------------------------------------------- §7-§8 of the matched pipeline
-def plot_chord(h: float, r: float, b_kms: float, a: float, spacing_kms: float, *, tau0: float = 1.0, figsize=(22, 8)):
+def plot_chord(h: float, r: float, b_kms: float, a: float, spacing_kms: float, *, ngrid=None, tau0: float = 1.0, figsize=(22, 8)):
     """fake_spectra's chord through one cell (notebook 09, section 7): (a) the sphere of radius h = V^(1/3) [cMpc] around
-    the generator, the path at impact parameter r, the chord of half length z = sqrt(h^2 - r^2) and its 7 points
-    s = u + z (k/4 - 1), k = 1..7; (b) the 7 points' profiles, equally spaced in line centre (``spacing_kms``), each with
-    1/7 of the cell's column (Doppler width ``b_kms``, damping ``a``; peak of the sum ``tau0``), and their sum: what the
+    the generator, the path at impact parameter r, the chord of half length z = sqrt(h^2 - r^2) and its points: with
+    ``ngrid`` (fake_spectra bee01c8, the matched mode) the ngrid + 1 points s = u + z (2 i / ngrid - 1), i = 0..ngrid,
+    each with 1 / ngrid of the cell's column (half at the two ends: the trapezoid); without (2aebe44, matched_v0) the 7
+    points s = u + z (k/4 - 1), k = 1..7, each with 1/7; (b) the points' profiles, equally spaced in line centre
+    (``spacing_kms``) (Doppler width ``b_kms``, damping ``a``; peak of the sum ``tau0``), and their sum: what the
     per-cell kernel generates from one contribution (its middle line centre, its spacing, its amplitude). Returns (fig,
     axs)."""
     from matplotlib.patches import Circle
@@ -1724,10 +1760,11 @@ def plot_chord(h: float, r: float, b_kms: float, a: float, spacing_kms: float, *
     ax.plot([0], [0], "*", color=FG, ms=16)
     ax.axhline(r, color=PALETTE["blue"], lw=2.2)
     ax.plot([-z, z], [r, r], color=PALETTE["red"], lw=5.0, solid_capstyle="butt")
-    k = np.arange(1, 8)
-    sk = z * (k / 4.0 - 1.0)
-    cols = [mpl.colormaps[CMAPS["sequential"]](0.2 + 0.7 * i / 6) for i in range(7)]
-    ax.scatter(sk, np.full(7, r), c=cols, s=110, zorder=5, edgecolor=FG)
+    off, wts = chord_offsets(ngrid)  # in units of the spacing, about the middle
+    npt = off.size
+    sk = z * off / (0.5 * (npt + 1) if ngrid is None else 0.5 * int(ngrid))
+    cols = [mpl.colormaps[CMAPS["sequential"]](0.2 + 0.7 * i / max(npt - 1, 1)) for i in range(npt)]
+    ax.scatter(sk, np.full(npt, r), c=cols, s=110 if npt <= 9 else 40, zorder=5, edgecolor=FG)
     ax.annotate("", (0, r), (0, 0), arrowprops=dict(arrowstyle="<->", color=FG, lw=1.6))
     ax.text(0.03 * h, 0.5 * r, "r", fontsize=FONT_MIN["label"], color=FG)
     ax.annotate("", (h * np.cos(3.8), h * np.sin(3.8)), (0, 0), arrowprops=dict(arrowstyle="->", color=FG, lw=1.6))
@@ -1742,7 +1779,8 @@ def plot_chord(h: float, r: float, b_kms: float, a: float, spacing_kms: float, *
     ax.text(
         0.0,
         1.08 * h,
-        r"chord $2z$, $z = \sqrt{h^2 - r^2}$; points $s = u + z(k/4 - 1)$",
+        r"chord $2z$, $z = \sqrt{h^2 - r^2}$; points "
+        + (r"$s = u + z(k/4 - 1)$" if ngrid is None else rf"$s = u + z(2i/{int(ngrid)} - 1)$"),
         ha="center",
         fontsize=FONT_MIN["annotation"],
         color=FG,
@@ -1758,16 +1796,26 @@ def plot_chord(h: float, r: float, b_kms: float, a: float, spacing_kms: float, *
     ax.yaxis.set_major_locator(mpl.ticker.MaxNLocator(5))
     ax.set_title("the sphere, the path and its chord", loc="left")
     ax = axs[1]
-    v = np.linspace(-4 * spacing_kms - 4 * b_kms, 4 * spacing_kms + 4 * b_kms, 801)
-    ph = [np.asarray(harris_H4(jnp_asarray((v - (kk - 4) * spacing_kms) / b_kms), a), dtype=np.float64) for kk in k]
-    tot = np.sum(ph, axis=0) / 7.0
+    ext = (np.abs(off).max() + 1) * spacing_kms + 4 * b_kms
+    v = np.linspace(-ext, ext, 801)
+    ph = [np.asarray(harris_H4(jnp_asarray((v - o * spacing_kms) / b_kms), a), dtype=np.float64) for o in off]
+    tot = np.sum([w * p_ for w, p_ in zip(wts, ph)], axis=0)
     sc = tau0 / tot.max()
-    for kk, p_, c in zip(k, ph, cols):
-        ax.plot(v, sc * p_ / 7.0, color=c, lw=1.8, label=f"point {kk}" if kk in (1, 4, 7) else None)
+    show = {0, npt // 2, npt - 1}
+    for i, (w, p_, c) in enumerate(zip(wts, ph, cols)):
+        ax.plot(
+            v,
+            sc * w * p_,
+            color=c,
+            lw=1.8 if npt <= 9 else 1.0,
+            label=f"point {i + (1 if ngrid is None else 0)}" if i in show else None,
+        )
     ax.plot(v, sc * tot, color=FG, lw=3.0, label="their sum: the cell's tau")
     ax.set(xlabel=r"$v - v_c$ [km s$^{-1}$]", ylabel=r"$\tau$")
+    what = "7 points (2aebe44)" if ngrid is None else f"{npt} points (ngrid = {int(ngrid)}, the trapezoid)"
     ax.set_title(
-        f"7 points equally spaced in line centre ({spacing_kms:.2f} km/s apart, b = {b_kms:.1f} km/s): one contribution, 7 on the device",
+        f"{what} equally spaced in line centre ({spacing_kms:.2f} km/s apart, b = {b_kms:.1f} km/s): one contribution, "
+        f"{npt} on the device",
         loc="left",
         fontsize=FONT_MIN["title"] - 2,
     )

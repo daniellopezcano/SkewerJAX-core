@@ -335,7 +335,9 @@ class _AbsorberRows:
         )
 
 
-def absorbers_from_components(seg, points, cells, species: str, mass_amu: float, *, a_data: float | None = None) -> Absorbers:
+def absorbers_from_components(
+    seg, points, cells, species: str, mass_amu: float, *, a_data: float | None = None, tag: int | None = None
+) -> Absorbers:
     """Turn a ``SegmentComponents`` (deposition) of ``cells`` into the ``Absorbers`` of ``species``.
 
     Parameters
@@ -344,17 +346,23 @@ def absorbers_from_components(seg, points, cells, species: str, mass_amu: float,
     cells : ``core.Cells`` (the species' comoving density, temperature, peculiar velocity and, if given, turbulence
         and collisional term).
     mass_amu : mass of the species [u] (thermal widths of ``sampling_check``); a_data : scale factor of the data.
+    tag : the index of ``species`` among the species of a tagged deposition (``SegmentComponents.tag``: fake_spectra
+        bee01c8's chords): the pieces of the other species keep their place with density 0, so that every species has
+        the same pieces (``cell_pieces``). Required for a tagged deposition, ignored otherwise.
     """
+    if seg.tag is not None and tag is None:
+        raise ValueError("a tagged deposition (SegmentComponents.tag) needs the tag of the species.")
     s_pt, tan = _path_s_tangents(points)
     n_cell, T_cell, vel, turb, coll = _species_values(cells, species)
     rows = _AbsorberRows(turb, coll)
+    mine = seg.mine(-1 if tag is None else int(tag))
     for k in range(seg.cell.shape[0]):
         pi, ki = np.nonzero(seg.cell[k] >= 0)
         c = seg.cell[k][pi, ki]
         rows.add(
             c,
             s=s_pt[k][pi] + seg.offset[k][pi, ki],
-            n=seg.weight * n_cell[c],
+            n=seg.weight * n_cell[c] * mine[k][pi, ki],
             length=seg.length[k][pi, ki],
             T=T_cell[c],
             v_los=np.sum(vel[c] * tan[k][pi], axis=-1),
@@ -861,6 +869,7 @@ def deposit(
     deposition: str = "voronoi",
     grid_fast_path: bool = True,
     chord_weight: float | None = None,
+    chord_ngrid=None,
     return_info: bool = False,
 ):
     """Selection and deposition of ``cells`` along ``points`` (N_sk, N, 3) [cMpc]: (the cells the indices refer to,
@@ -869,10 +878,12 @@ def deposit(
     deposition : "voronoi" or "voronoi_segments" (the exact pieces of the Voronoi cells in every dual segment; for a grid
         of cells, ``grid_segments``, unless ``grid_fast_path=False``), "tophat" (spheres of radius V^(1/3), the fake_spectra
         option: their exact overlaps with the dual segments), "tophat_chords" (those spheres through fake_spectra's
-        quadrature of 7 points per chord, ``tophat_chord_segments``: straight paths) or "voronoi_crossings" (the
+        quadrature of each chord, ``tophat_chord_segments``: straight paths) or "voronoi_crossings" (the
         Voronoi pieces, joined per cell crossing by ``cell_pieces``).
-    chord_weight : "tophat_chords" only: the weight of each chord point (``tophat_chord_segments``; None: 1/7, the
-        column kept; 1/8: fake_spectra's, 7/8 of the column).
+    chord_weight : "tophat_chords" with 2aebe44's 7 interior points only: the weight of each chord point
+        (``tophat_chord_segments``; None: 1/7, the column kept; 1/8: fake_spectra 2aebe44's, 7/8 of the column).
+    chord_ngrid : "tophat_chords" only: None (2aebe44's 7 points) or bee01c8's trapezoid, a callable
+        ``chord_ngrid(cells used, chords)`` -> a list of (n_chords,) ngrid, one per species (``cell_pieces`` builds it).
     return_info : also return dict(selection (``select_cells``'s info; for the grid fast path every cell), deposition
         (kind, the ``SegmentComponents.diagnostics``, time_s)).
     """
@@ -880,8 +891,8 @@ def deposit(
         raise ValueError(f"deposition must be one of {DEPOSITIONS}, got {deposition!r}.")
     pts = np.asarray(points, dtype=np.float64)
     t0 = time.perf_counter()
-    if chord_weight is not None and deposition != "tophat_chords":
-        raise ValueError(f"chord_weight applies to deposition='tophat_chords', not {deposition!r}.")
+    if (chord_weight is not None or chord_ngrid is not None) and deposition != "tophat_chords":
+        raise ValueError(f"chord_weight and chord_ngrid apply to deposition='tophat_chords', not {deposition!r}.")
     deposition = "voronoi" if deposition == "voronoi_segments" else deposition
     spheres = deposition in ("tophat", "tophat_chords")
     if not spheres and grid_fast_path and cells.grid is not None and cells.box is not None:
@@ -893,7 +904,8 @@ def deposit(
         if deposition == "tophat":
             seg = dep.tophat_segments(pts, use.positions, use.size_cMpc, use.box)
         elif deposition == "tophat_chords":
-            seg = dep.tophat_chord_segments(pts, use.positions, use.size_cMpc, use.box, chord_weight=chord_weight)
+            ngrid = None if chord_ngrid is None else (lambda ch, use=use: chord_ngrid(use, ch))
+            seg = dep.tophat_chord_segments(pts, use.positions, use.size_cMpc, use.box, chord_weight=chord_weight, ngrid=ngrid)
         else:
             seg = dep.voronoi_segments(pts, use.positions, use.box, gas_size=use.size_cMpc)
     info = dict(selection=sel, deposition=dict(kind=seg.kind, **seg.diagnostics, time_s=time.perf_counter() - t0))
@@ -1015,6 +1027,8 @@ def cell_pieces(
     grid_fast_path: bool = True,
     crossing_tolerance: float | None = 0.25,
     chord_weight: float | None = None,
+    chord_quadrature: str = "interior",
+    b_constants: str = "codata",
     a_data: float | None = None,
     skewers=None,
     return_parts: bool = False,
@@ -1043,6 +1057,11 @@ def cell_pieces(
     deposition, grid_fast_path : see ``deposit``; segments : a ``SegmentComponents`` already
         computed for ``points`` (its cell indices refer to ``cells``), used instead.
     chord_weight : ``deposition="tophat_chords"`` only, see ``deposit``.
+    chord_quadrature : ``deposition="tophat_chords"`` only: "interior" (default; fake_spectra 2aebe44's 7 interior
+        points, ``chord_weight``) or "trapezoid" (fake_spectra bee01c8's ``core.crossings.absorber_ngrid`` intervals per
+        chord and species, from the chord's half width in velocity, (dv/ds) z with the frame's ``hubble_rate``, and the
+        thermal width b of the species with ``b_constants``: the whole column). The points of a chord then depend on
+        the species: every line keeps the points of its own (``SegmentComponents.tag``).
     a_data : the scale factor of the data (kept on the ``Absorbers``).
     skewers : optional indices of the skewers to return.
     return_parts : also return dict(cells, segments, absorbers {species: Absorbers}, frame, crossings).
@@ -1079,6 +1098,12 @@ def cell_pieces(
 
     if chord_weight is not None and deposition != "tophat_chords":
         raise ValueError(f"chord_weight applies to deposition='tophat_chords', not {deposition!r}.")
+    if chord_quadrature not in cx.CHORD_QUADRATURES:
+        raise ValueError(f"chord_quadrature must be one of {cx.CHORD_QUADRATURES}, got {chord_quadrature!r}.")
+    trapezoid = chord_quadrature == "trapezoid"
+    if trapezoid and (deposition != "tophat_chords" or chord_weight is not None):
+        raise ValueError("chord_quadrature='trapezoid' applies to deposition='tophat_chords', without chord_weight.")
+    mass = {sp: float(np.asarray(line_bundle.mass_amu)[line_bundle.indices_for_species(sp)[0]]) for sp in species}
     if deposition == "voronoi" and segments is None and bool(np.all(cx.straight_paths_mask(pts))):
         return _crossing_pieces(cells, line_bundle, pts, frame, species, a_data, skewers, return_parts, return_info, t0)
     if segments is None:
@@ -1088,12 +1113,12 @@ def cell_pieces(
             deposition="voronoi" if deposition in ("voronoi_crossings", "voronoi_segments") else deposition,
             grid_fast_path=grid_fast_path,
             chord_weight=chord_weight,
+            chord_ngrid=_chord_ngrid_fn(frame, species, mass, b_constants) if trapezoid else None,
             return_info=True,
         )
     else:
         use, seg, dinfo = cells, segments, dict(selection=None, deposition=dict(kind=segments.kind, **segments.diagnostics))
     t1 = time.perf_counter()
-    mass = {sp: float(np.asarray(line_bundle.mass_amu)[line_bundle.indices_for_species(sp)[0]]) for sp in species}
     cross = None
     if deposition == "voronoi_crossings":
         cross = dep.cell_crossings(seg, pts)
@@ -1104,7 +1129,8 @@ def cell_pieces(
         split = [np.max(np.stack([q[k] for q in per_sp]), axis=0) for k in range(len(per_sp[0]))]
         abs_ = {sp: absorbers_from_crossings(cross, pts, use, sp, mass[sp], a_data=a_data, split=split) for sp in species}
     else:
-        abs_ = {sp: absorbers_from_components(seg, pts, use, sp, mass[sp], a_data=a_data) for sp in species}
+        tags = {sp: (t if seg.tag is not None else None) for t, sp in enumerate(species)}
+        abs_ = {sp: absorbers_from_components(seg, pts, use, sp, mass[sp], a_data=a_data, tag=tags[sp]) for sp in species}
     t2 = time.perf_counter()
     per = {sp: absorber_pieces(abs_[sp], frame, 1, skewers=skewers) for sp in species}
     p0 = per[species[0]]
@@ -1213,6 +1239,38 @@ def cell_contributions(
     return out, info
 
 
+def chord_b_kms(T, mass_amu: float, b_constants: str = "codata"):
+    """The thermal width b = sqrt(2 k_B T / m) [km/s] of fake_spectra's ``btherm`` (no turbulence) with the constants of
+    ``b_constants`` (``line_profiles.B2_RATIOS``): the b of ``core.crossings.absorber_ngrid``."""
+    return np.sqrt(2.0 * phys.kB * np.asarray(T, dtype=np.float64) * check_b_constants(b_constants) / float(mass_amu)) / 1e3
+
+
+def _frame_rate(frame, path, s):
+    """|dv/ds| [km/s per cMpc] of ``frame`` at path coordinates ``s`` of the paths ``path`` (n,)."""
+    s = np.asarray(s, dtype=np.float64)
+    if isinstance(frame, SnapshotFrame):
+        return np.full(s.shape, abs(float(frame.velfac)))
+    out = np.empty(s.shape)
+    shared = _shared_grid(frame)
+    for k in np.unique(path):
+        sel = path == k
+        out[sel] = np.abs(frame.hubble_rate(0 if shared else int(k), s[sel]))
+    return out
+
+
+def _chord_ngrid_fn(frame, species, mass: dict, b_constants: str):
+    """``deposit``'s ``chord_ngrid`` for bee01c8's trapezoid: (cells, chords) -> [ngrid of every chord, per species],
+    from v_high = |dv/ds| z (the frame's rate at the sphere's centre) and the thermal width of each species."""
+    from skewerjax.core.crossings import absorber_ngrid
+
+    def fn(cells, ch):
+        v_high = _frame_rate(frame, ch.path, ch.u) * ch.z
+        T = {sp: np.asarray(cells.species[sp]["temperature"], dtype=np.float64)[ch.cell] for sp in species}
+        return [absorber_ngrid(v_high, chord_b_kms(T[sp], mass[sp], b_constants)) for sp in species]
+
+    return fn
+
+
 def chord_contributions(
     chords,
     cells,
@@ -1223,6 +1281,7 @@ def chord_contributions(
     box,
     *,
     chord_weight: float | None = None,
+    chord_quadrature: str = "interior",
     a_eff=None,
     b_constants: str = "codata",
     hubble_flow: str = "exact",
@@ -1230,35 +1289,53 @@ def chord_contributions(
     compact: bool = True,
 ):
     """The contributions of fake_spectra's chord quadrature (``core.crossings.Chords.points``) to every line: every
-    chord point a point piece (width 0) of density (3 / 4 pi) n and length 2 z w, at its line centre in ``frame``
-    (fake_spectra's ``SnapshotFrame``: velfac s + v_pec), grouped by cell (``LineContributions.group``: the per-cell
-    schemes). A path across the whole periodic box keeps the points beyond its ends (the spectrum wraps them with
-    ``velocity_period``); a shorter path drops them (``core.deposition.tophat_chord_segments``). ``compact`` (paths across
-    the box): one contribution per chord, its 7 points at vc + (k - 4) spacing generated on the device
-    (``LineContributions.spacing``; the same sum)."""
+    chord point a point piece (width 0) of density (3 / 4 pi) n and length its quadrature weight, at its line centre in
+    ``frame`` (fake_spectra's ``SnapshotFrame``: velfac s + v_pec), grouped by cell (``LineContributions.group``: the
+    per-cell schemes). A path across the whole periodic box keeps the points beyond its ends (the spectrum wraps them
+    with ``velocity_period``); a shorter path drops them (``core.deposition.tophat_chord_segments``). ``compact`` (paths
+    across the box): one contribution per chord, its points generated on the device (``LineContributions.spacing``,
+    ``ngrid``; the same sum).
+
+    chord_quadrature : "interior" (default; fake_spectra 2aebe44): the 7 interior points of NGRID = 8 intervals, each
+        of length 2 z w (``chord_weight`` w: None 1/7, the whole column; 1/8 2aebe44's, 7/8 of it: fixed in bee01c8,
+        reproduced by matched_v0). "trapezoid" (fake_spectra bee01c8): ``core.crossings.absorber_ngrid`` intervals per
+        chord and species, from the chord's half width in line centre v_high (the frame, ``hubble_flow``, ``aH_ref``;
+        (aH) z in fake_spectra's frame) and the species' thermal width b (``chord_b_kms`` with ``b_constants``): the
+        ngrid + 1 points with the trapezoid's weights, the whole column."""
+    from skewerjax.core.crossings import CHORD_QUADRATURES
     from skewerjax.core.deposition import TOPHAT_NORM
     from skewerjax.core.tau_engine import LineContributions, line_widths
 
+    if chord_quadrature not in CHORD_QUADRATURES:
+        raise ValueError(f"chord_quadrature must be one of {CHORD_QUADRATURES}, got {chord_quadrature!r}.")
+    trapezoid = chord_quadrature == "trapezoid"
+    if trapezoid and chord_weight is not None:
+        raise ValueError("chord_weight applies to chord_quadrature='interior', not to the trapezoid.")
     box_paths = bool(box) and bool(np.allclose(np.asarray(lengths), box, rtol=1e-9))
-    if compact and box_paths:  # one contribution per chord: its 7 points are generated by the per-cell kernel
-        return _compact_chords(
-            chords, cells, line_bundle, frame, directions, chord_weight, a_eff, b_constants, hubble_flow, aH_ref
-        )
-    idx, s, ln = chords.points(chord_weight)
-    path = chords.path[idx]
-    cell = chords.cell[idx]
-    L = np.asarray(lengths, dtype=np.float64)[path]
-    if not (box and np.allclose(np.asarray(lengths), box, rtol=1e-9)):
-        inside = (s >= 0.0) & (s <= L)
-        idx, s, ln, path, cell = idx[inside], s[inside], ln[inside], path[inside], cell[inside]
+    kw = dict(a_eff=a_eff, b_constants=b_constants, hubble_flow=hubble_flow, aH_ref=aH_ref)
+    if compact and box_paths:  # one contribution per chord: its points are generated by the per-cell kernel
+        return _compact_chords(chords, cells, line_bundle, frame, directions, chord_weight, trapezoid, **kw)
     b2 = check_b_constants(b_constants)
     lam, A21, mass, f_osc = (
         np.asarray(x, dtype=np.float64)
         for x in (line_bundle.lambda0_A, line_bundle.A21_GHz, line_bundle.mass_amu, line_bundle.f_osc)
     )
+    v_high = _chord_v_high(chords, frame, hubble_flow, aH_ref) if trapezoid else None
+    shared = None if trapezoid else chords.points(chord_weight)
     out = [None] * line_bundle.n_lines
     for sp in line_bundle.species_keys:
         n_c, T_c, vel, turb, coll = _species_values(cells, sp)
+        m_sp = mass[line_bundle.indices_for_species(sp)[0]]
+        if trapezoid:  # the points of this species' chords
+            from skewerjax.core.crossings import absorber_ngrid
+
+            idx, s, ln = chords.points(ngrid=absorber_ngrid(v_high, chord_b_kms(T_c[chords.cell], m_sp, b_constants)))
+        else:
+            idx, s, ln = shared
+        path, cell = chords.path[idx], chords.cell[idx]
+        if not box_paths:
+            inside = (s >= 0.0) & (s <= np.asarray(lengths, dtype=np.float64)[path])
+            s, ln, path, cell = s[inside], ln[inside], path[inside], cell[inside]
         v_los = np.einsum("ij,ij->i", vel[cell], np.asarray(directions, dtype=np.float64)[path])
         vc, a = line_centres(frame, path, s, v_los, hubble_flow=hubble_flow, aH_ref=aH_ref)
         a2 = a**-2 if a_eff is None else float(a_eff) ** -2
@@ -1273,10 +1350,22 @@ def chord_contributions(
     return out
 
 
-def _compact_chords(chords, cells, line_bundle, frame, directions, chord_weight, a_eff, b_constants, hubble_flow, aH_ref):
-    """``chord_contributions`` with one contribution per chord: the line centre of its middle point, the spacing of its 7
-    points in line centre (from its ends, s = u -+ 3 z / 4) and its 7 points' total amplitude."""
-    from skewerjax.core.crossings import CHORD_POINTS
+def _chord_v_high(chords, frame, hubble_flow, aH_ref):
+    """(n,) half of every chord's extent in line centre, |v_c(u + z) - v_c(u - z)| / 2 [km/s] (the peculiar velocity
+    cancels): fake_spectra's v_high = (aH) z in its frame."""
+    n = chords.path.size
+    s2 = np.concatenate([chords.u - chords.z, chords.u + chords.z])
+    v2, _ = line_centres(frame, np.tile(chords.path, 2), s2, np.zeros(2 * n), hubble_flow=hubble_flow, aH_ref=aH_ref)
+    return 0.5 * np.abs(v2[n:] - v2[:n])
+
+
+def _compact_chords(
+    chords, cells, line_bundle, frame, directions, chord_weight, trapezoid, *, a_eff, b_constants, hubble_flow, aH_ref
+):
+    """``chord_contributions`` with one contribution per chord: the line centre of its middle point, the spacing of its
+    points in line centre (from its ends) and its points' total amplitude: 2aebe44's 7 points (ends s = u -+ 3 z / 4,
+    spacing / 6) or bee01c8's ngrid + 1 (ends s = u -+ z, spacing / ngrid, ngrid per species)."""
+    from skewerjax.core.crossings import CHORD_POINTS, absorber_ngrid
     from skewerjax.core.deposition import TOPHAT_NORM
     from skewerjax.core.tau_engine import LineContributions, line_widths
 
@@ -1286,13 +1375,16 @@ def _compact_chords(chords, cells, line_bundle, frame, directions, chord_weight,
     vel = np.asarray(cells.species[sp0]["velocity"], dtype=np.float64)
     v_los = np.einsum("ij,ij->i", vel[cell], np.asarray(directions, dtype=np.float64)[path])
     n = path.size
-    s3 = np.concatenate([chords.u - 0.75 * chords.z, chords.u, chords.u + 0.75 * chords.z])
+    reach = 1.0 if trapezoid else 0.75  # the outermost points, in units of z
+    s3 = np.concatenate([chords.u - reach * chords.z, chords.u, chords.u + reach * chords.z])
     vc3, a3 = line_centres(frame, np.tile(path, 3), s3, np.tile(v_los, 3), hubble_flow=hubble_flow, aH_ref=aH_ref)
     v_lo, vc, v_hi = vc3[:n], vc3[n : 2 * n], vc3[2 * n :]
     a_mid = a3[n : 2 * n]
-    spacing = (v_hi - v_lo) / 6.0
     a2 = a_mid**-2 if a_eff is None else float(a_eff) ** -2
-    colgeo = TOPHAT_NORM * CHORD_POINTS * 2.0 * chords.z * w * phys.Mpc_to_m * a2
+    if trapezoid:  # the whole column
+        colgeo = TOPHAT_NORM * 2.0 * chords.z * phys.Mpc_to_m * a2
+    else:
+        colgeo = TOPHAT_NORM * CHORD_POINTS * 2.0 * chords.z * w * phys.Mpc_to_m * a2
     b2 = check_b_constants(b_constants)
     lam, A21, mass, f_osc = (
         np.asarray(x, dtype=np.float64)
@@ -1305,8 +1397,14 @@ def _compact_chords(chords, cells, line_bundle, frame, directions, chord_weight,
         T = T_c[cell] * b2
         tb = np.zeros(n) if turb is None else turb[cell]
         co = np.zeros(n) if coll is None else coll[cell]
+        if trapezoid:
+            m_sp = mass[line_bundle.indices_for_species(sp)[0]]
+            ngrid = absorber_ngrid(0.5 * np.abs(v_hi - v_lo), chord_b_kms(T_c[cell], m_sp, b_constants))
+            spacing = (v_hi - v_lo) / ngrid
+        else:
+            ngrid, spacing = None, (v_hi - v_lo) / 6.0
         for j in line_bundle.indices_for_species(sp):
             sig, gam = line_widths(T, tb, co, lam[j], A21[j], mass[j])
             amp = (phys.cross_section_prefactor * 1e2) * f_osc[j] * col
-            out[j] = LineContributions(path, vc, np.zeros(n), amp, sig, np.ascontiguousarray(gam), cell, None, spacing)
+            out[j] = LineContributions(path, vc, np.zeros(n), amp, sig, np.ascontiguousarray(gam), cell, None, spacing, ngrid)
     return out

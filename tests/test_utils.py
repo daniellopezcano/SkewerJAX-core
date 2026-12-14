@@ -67,6 +67,28 @@ def test_cylinder():
     fig.canvas.draw()
 
 
+def test_halo_sightlines_frame():
+    """The frame of the animation of notebook 11 on toy inputs, in both styles."""
+    lam = np.linspace(4600.0, 5100.0, 800)
+    tau = np.stack(
+        [5 * np.exp(-(((lam - 4870) / 40) ** 2)), np.exp(-(((lam - 4871) / 2) ** 2)), np.exp(-(((lam - 4872) / 1) ** 2))]
+    )
+    column = 10 ** np.random.default_rng(0).uniform(14.0, 21.0, (42, 68))
+    paths = np.array([[[-3.0, b], [3.0, b]] for b in (0.0, 0.6, 1.2)])
+    try:
+        for theme in ("paper", "dark"):
+            pl.use_style(theme)
+            fig, ax = pl.plot_halo_sightlines(
+                column, (3.4, 2.1), paths, 0.4, lam, np.exp(-tau), colors=pl.PALETTE_CYCLE[:3], labels=["a", "b", "c"],
+                notes=["1", "2", "3"], rings=[(0.6, "R", "-")], cursor=4871.0, centre=4871.0, title="a frame",
+            )  # fmt: skip
+            assert len(ax["wide"]) == len(ax["zoom"]) == 3 and ax["zoom"][0].get_xlim() == (4859.0, 4883.0)
+            _draw(fig)
+            plt.close(fig)
+    finally:
+        pl.use_style()
+
+
 def test_palette_fonts_and_backend():
     # every discrete colour is Tol's "bright" scheme (tol_colors colorsets["bright"]), in Tol's order
     assert pl.PALETTE == pl._TOL_BRIGHT_VENDORED and list(pl.PALETTE) == [
@@ -602,7 +624,10 @@ def test_gather_matched_and_timeline_figures():
     sp = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(helix, axis=0), axis=1))])
     pieces = dict(s=0.5 * (sp[1:] + sp[:-1]), length=np.diff(sp), cell=np.arange(59) // 3)
     _draw(pp.plot_dual_segments(helix, sp, pieces, s_range=(0.5, 2.0), crossings=(sp[0:57:3], sp[3::3], np.arange(19)))[0])
-    _draw(pp.plot_chord(0.3, 0.15, 12.0, 1e-4, 3.0, tau0=2.0)[0])
+    _draw(pp.plot_chord(0.3, 0.15, 12.0, 1e-4, 3.0, tau0=2.0)[0])  # fake_spectra 2aebe44: 7 points
+    _draw(pp.plot_chord(0.3, 0.15, 12.0, 1e-4, 1.5, ngrid=16, tau0=2.0)[0])  # bee01c8: the trapezoid on 17 points
+    off, w = pp.chord_offsets(16)
+    assert off.size == 17 and np.isclose(w.sum(), 1.0) and np.isclose(pp.chord_offsets()[1].sum(), 1.0)
     o = np.arange(-300, 300)
     prof = 2.0 * np.exp(-0.5 * (o / 10.0) ** 2) + 1e-6 / (1 + (o / 50.0) ** 2)
     walk = np.where(prof > 1e-7, prof, 0.0)
@@ -742,7 +767,43 @@ def test_modes_and_nested_grids():
         and "resolution_tolerance" not in m["tau"]
     )
     assert modes.matched_tau(200.0, 0.25, 80.0)["resolution_tolerance"] is None
-    assert set(modes.DEFAULT_CELLS) == set(modes.MATCHED_CELLS)
+    assert set(modes.DEFAULT_CELLS) == set(modes.MATCHED_CELLS) == set(modes.MATCHED_V0_CELLS)
+    # the versions: matched follows fake_spectra bee01c8 (PR 77), matched_v0 2aebe44 (before it); the version is in the spec
+    v0 = modes.mode_options("matched_v0", 100, 2.0, H)
+    assert d["fake_spectra"] is None and m["fake_spectra"] == "bee01c8" and v0["fake_spectra"] == "2aebe44"
+    assert (m["config"], v0["config"]) == ("matched", "matched_v0") and modes.FAKE_SPECTRA == dict(
+        matched="bee01c8", matched_v0="2aebe44"
+    )
+    # they differ in exactly the options PR 77 changed (FAKE_SPECTRA_CHANGES), each at its version's value
+    cells = {mo: modes.mode_cells(mo) for mo in ("matched", "matched_v0")}
+    spec = {mo: dict(cells[mo], **o["tau"]) for mo, o in (("matched", m), ("matched_v0", v0))}
+    changed = {k for k in set(spec["matched"]) | set(spec["matched_v0"]) if spec["matched"].get(k) != spec["matched_v0"].get(k)}
+    assert changed == set(modes.FAKE_SPECTRA_CHANGES)
+    for k, (old, new) in modes.FAKE_SPECTRA_CHANGES.items():
+        assert spec["matched_v0"].get(k) == old and spec["matched"].get(k) == new, k
+    assert m["tau"]["chord_quadrature"] == "trapezoid" and m["tau"]["chord_weight"] is None
+    assert v0["tau"]["chord_quadrature"] == "interior" and v0["tau"]["chord_weight"] == 1 / 8
+    assert m["tau"]["tautail_metals"] == 1e-10 and v0["tau"]["tautail_metals"] is None
+    # matched_v0 is the matched mode of before PR 77, option for option (its earlier results stay reproducible)
+    assert modes.MATCHED_V0_CELLS == dict(
+        mass_unit="proton",
+        T_constants="fake_spectra",
+        x_HI_model="fake_sf",
+        cloudy_density="fake_spectra",
+        cloudy_interpolation="cubic",
+    )
+    old = dict(modes.matched_tau(200.0, 0.25, 80.0, version="2aebe44"))
+    assert old["b_constants"] == "fake_spectra" and old["tautail"] == 1e-7 and old["tautail_metals"] is None
+    with pytest.raises(ValueError, match="mode must be"):
+        modes.mode_options("matched_v1", 100, 2.0, H)
+    with pytest.raises(ValueError, match="version must be"):
+        modes.matched_tau(200.0, 0.25, 80.0, version="ff5844d")
+    import inspect
+
+    from skewerjax.simulations import stream
+
+    params = inspect.signature(stream.tiles_optical_depth).parameters
+    assert all(k in params for mo in (m, v0) for k in mo["tau"])  # every tau option is one of the tiles'
 
 
 @pytest.mark.tng

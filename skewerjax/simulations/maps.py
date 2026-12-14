@@ -1,11 +1,14 @@
-"""Maps of the gas for figures: the projection of a slab of a snapshot, streamed in blocks (``slab_projection``), and
-the section of the Voronoi cells by a plane (``voronoi_slice``). NumPy / SciPy."""
+"""Maps of the gas for figures: the projection of a slab of a snapshot, streamed in blocks (``slab_projection``), the
+section of the Voronoi cells by a plane (``voronoi_slice``), and the column density of a set of cells seen by a camera
+in any direction (``camera_basis``, ``projected_column``). NumPy / SciPy."""
 
 from __future__ import annotations
 
 import numpy as np
+from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
+from skewerjax.core.constants import phys
 from skewerjax.core.selection import VORONOI_FACTOR
 from skewerjax.simulations import gas_physics as gp
 
@@ -107,3 +110,58 @@ def voronoi_slice(cells, species: str, normal_axis: int, centre_cMpc: float, n_p
         extent=(0.0, box, 0.0, box),
         n_cells=int(near.size),
     )
+
+
+def camera_basis(azimuth_deg: float, elevation_deg: float) -> np.ndarray:
+    """(3, 3) the rows (right, up, towards the camera) of a camera that orbits the third axis, in the coordinates of the
+    data: at azimuth 0 and elevation 0 it looks along +e2, with e1 to the right and e3 up; the azimuth turns it about
+    e3 and the elevation raises it above the e1-e2 plane. ``right x up = towards the camera`` (a right-handed frame).
+
+    right = (cos az, sin az, 0), towards = (sin az cos el, -cos az cos el, sin el), up = towards x right
+    = (-sin el sin az, sin el cos az, cos el). A point p is seen at (p . right, p . up), at depth p . towards.
+    """
+    az, el = np.radians(float(azimuth_deg)), np.radians(float(elevation_deg))
+    right = np.array([np.cos(az), np.sin(az), 0.0])
+    towards = np.array([np.sin(az) * np.cos(el), -np.cos(az) * np.cos(el), np.sin(el)])
+    return np.stack([right, np.cross(towards, right), towards])
+
+
+def projected_column(
+    positions, atoms, sizes, basis, half_width: float, half_height: float, n_pix: int = 800, *, a: float
+) -> np.ndarray:
+    """The column density of a set of cells seen through the camera ``basis`` (``camera_basis``): every cell's atoms
+    spread over the screen by a Gaussian of its own size, summed per pixel, over the physical area of the pixel.
+
+    positions : (M, 3) the cells' generating points [cMpc] relative to the centre of the view (unwrapped).
+    atoms : (M,) the number of atoms of the species in each cell (n_com V, comoving density times comoving volume).
+    sizes : (M,) the cells' sizes V^(1/3) [cMpc].
+    basis : (3, 3) rows right, up, towards the camera; only the first two are used (the projection is along the third).
+    half_width, half_height : the half extent of the view [cMpc]; n_pix pixels across its width (square pixels).
+    a : the scale factor of the data, for the physical area of a pixel.
+
+    The spreading: a cell of size h projects to a profile of width ~h, of variance h^2 / 12 per axis for a cube (and
+    nearly as much, h^2 / 13.0, for a sphere of the same volume). The cells are grouped by octave of h in pixels,
+    [2^k, 2^(k+1)), and every octave is smoothed by one Gaussian of sigma = h_k / sqrt(12) for its geometric mean
+    h_k = 2^(k + 1/2) pixels; the cells smaller than a pixel by sigma = 0.5 pixel (an anti-aliasing). A display map: the
+    atoms are conserved (up to those spread beyond the edges of the view), their exact distribution within a cell is not.
+
+    Returns (n_y, n_pix) [physical cm^-2], row 0 at the bottom of the view: ``imshow(m, origin="lower",
+    extent=(-half_width, half_width, -half_height, half_height))``.
+    """
+    pos = np.asarray(positions, dtype=np.float64)
+    w = np.asarray(atoms, dtype=np.float64)
+    pix = 2.0 * half_width / int(n_pix)
+    n_x, n_y = int(n_pix), max(1, int(round(2.0 * half_height / pix)))
+    q = pos @ np.asarray(basis, dtype=np.float64)[:2].T
+    ix = np.floor((q[:, 0] + half_width) / pix).astype(np.int64)
+    iy = np.floor((q[:, 1] + half_height) / pix).astype(np.int64)
+    inside = (ix >= 0) & (ix < n_x) & (iy >= 0) & (iy < n_y)
+    h_pix = np.asarray(sizes, dtype=np.float64) / pix
+    octave = np.where(h_pix < 1.0, -1, np.floor(np.log2(np.maximum(h_pix, 1.0)))).astype(np.int64)
+    out = np.zeros((n_y, n_x))
+    for k in np.unique(octave[inside]):
+        m = inside & (octave == k)
+        img = np.bincount(iy[m] * n_x + ix[m], weights=w[m], minlength=n_x * n_y).reshape(n_y, n_x)
+        sigma = 0.5 if k < 0 else 2.0 ** (k + 0.5) / np.sqrt(12.0)
+        out += gaussian_filter(img, sigma, mode="constant")
+    return out / (pix * a * phys.Mpc_to_cm) ** 2

@@ -118,8 +118,8 @@ def configure_devices(n_cpu_devices: int | None = None, cpu_threads: int | None 
     n_cpu_devices : expose the CPU as this many JAX devices (``--xla_force_host_platform_device_count``); default 2.
         ``core.compute_optical_depth(devices=skewerjax.config.devices("cpu"))`` deals the windowed engine's chunks to
         them in turn (the dense sum: one shard of the skewers per device). XLA runs one computation at a time per device,
-        each on part of its intra-op pool; two devices overlap two kernels and use the cores fully (matched-mode tau of
-        1,024 TNG50-2 skewers: 8.6 s on one device, 5.9 s on two, no gain beyond; the default engine is the same on one
+        each on part of its intra-op pool; two devices overlap two kernels and use the cores fully (matched-mode tau, fake_spectra
+        2aebe44, of 1,024 TNG50-2 skewers: 8.6 s on one device, 5.9 s on two, no gain beyond; the default engine is the same on one
         or two, slower on four: ``docs/performance.md``, section 5).
     cpu_threads : the threads of XLA's CPU intra-op pool (``--xla_cpu_multi_thread_eigen``, ``intra_op_parallelism_threads``);
         default: left to XLA (all the cores).

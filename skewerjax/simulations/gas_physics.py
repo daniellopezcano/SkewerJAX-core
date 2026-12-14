@@ -7,9 +7,10 @@ Conventions and choices (the fake_spectra choices are options, SkewerJAX-fake_sp
 
 * **Mass unit.** n_X = rho X_X / (A_X m_u), with A_X the standard atomic weight
   (``lines_table.dat``) and m_u = 1.66053906660e-24 g the atomic mass unit (default,
-  ``mass_unit="amu"``). fake_spectra divides by A_X m_p (``mass_unit="proton"``), which is
-  0.728 % heavier (m_p / m_u = 1.00728) because m_p is not an atomic mass unit
-  (``absorption.h`` L4 labels PROTONMASS "1 a.m.u").
+  ``mass_unit="amu"``). fake_spectra 2aebe44 divided by A_X m_p (``mass_unit="proton"``), which is
+  0.728 % heavier (m_p / m_u = 1.00728) because m_p is not an atomic mass unit (``absorption.h`` L4
+  labels PROTONMASS "1 a.m.u"): fixed in bee01c8 (``line_data.py``: masses A_X / 1.007276 in units of
+  m_p, i.e. A_X m_u to 5e-7; ``mass_unit="amu"``); reproduced by matched_v0.
 * **Temperature.** T = (gamma - 1) mu m_p u / k_B, mu = 4 / (1 + 3 X + 4 X n_e), X = 0.76 (TNG FAQ;
   fake_spectra ``abstractsnapshot.get_temp`` L121-L154). ``constants="codata"`` uses CODATA 2018
   m_p and k_B; ``"fake_spectra"`` uses fake_spectra's ``unitsystem.py`` values (m_p 1.67262178e-24,
@@ -22,8 +23,10 @@ Conventions and choices (the fake_spectra choices are options, SkewerJAX-fake_sp
   ``GFM_AGN_RADIATION``). Only star-forming cells (SFR > 0, effective equation of state, whose
   stored x_HI "is based on the effective temperature", TNG data specifications) are recomputed:
   Rahmati+13 at T = 1e4 K, i.e. the cold phase, with the simulation's own UVB.
-  ``"stored"`` keeps every cell; ``"fake_sf"`` is fake_spectra's ``sf_neutral=True`` rule
-  (``gas_properties.get_reproc_HI`` L116-L146: rho/m_p > n_thr/0.76, FG09 table Gamma, n = rho/m_p);
+  ``"stored"`` keeps every cell; ``"fake_sf_nH"`` is fake_spectra bee01c8's ``sf_neutral=True`` rule
+  (``gas_properties.get_reproc_HI`` L118-L149: rho/m_p > n_thr/0.76, FG09 table Gamma, the Rahmati fit at the
+  hydrogen density n = 0.76 rho/m_p); ``"fake_sf"`` is 2aebe44's, the fit at the total gas density n = rho/m_p
+  (fixed in bee01c8; reproduced by matched_v0);
   ``"rahmati_all"`` is the previous SkewerJAX default (Rahmati+13 in every cell), kept only for
   comparison.
 * **Metal ion fractions.** CLOUDY tables (``cloudy_tables/ion_out_photo_atten``: FG11 UVB with
@@ -58,6 +61,10 @@ CONSTANTS = {  # (m_p [g], k_B [erg/K]) used in T
     "fake_spectra": (1.67262178e-24, 1.38066e-16),  # fake_spectra unitsystem.py L21, L23
 }
 CLOUDY_HDEN_FACTOR = 0.774132  # convert_cloudy.CloudyTable.ion, rho *= 0.774132
+# fake_spectra's self-shielding of dense gas (``x_HI_model``): the density at which the Rahmati fit is evaluated, in units
+# of rho / m_p. bee01c8 (``gas_properties.py`` L145): the hydrogen density 0.76 rho / m_p; 2aebe44: rho / m_p.
+FAKE_SF_FIT_DENSITY = {"fake_sf_nH": 0.76, "fake_sf": 1.0}
+X_HI_MODELS = ("stored_sf", "stored", "fake_sf_nH", "fake_sf", "rahmati_all")
 GFM_METALS_ORDER = ("H", "He", "C", "N", "O", "Ne", "Mg", "Si", "Fe")
 _ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X")
 
@@ -260,21 +267,22 @@ def neutral_fraction(
             return out
         x_cold = rahmati_neutral_fraction(n_H, 1e4 * xp.ones_like(n_H), redshift, gamma_uvb=gamma_HI, f_bar=f_bar)
         return xp.where(sf, x_cold, stored)
-    if model == "fake_sf":
+    if model in FAKE_SF_FIT_DENSITY:  # the threshold on rho/m_p; the fit at FAKE_SF_FIT_DENSITY x rho/m_p
         rho_mp = _arr(xp, cells.fields["rho"]) / CONSTANTS["fake_spectra"][0]
+        n_fit = FAKE_SF_FIT_DENSITY[model] * rho_mp
         thr = fake_spectra_sf_threshold()
         cold = rho_mp > thr / 0.76
         if xp is np:  # the dense cells only (the same values, elementwise)
             out = np.array(stored, dtype=np.float64, copy=True)
-            out[cold] = rahmati_neutral_fraction(rho_mp[cold], 1e4 * np.ones(int(cold.sum())), redshift, f_bar=f_bar)
+            out[cold] = rahmati_neutral_fraction(n_fit[cold], 1e4 * np.ones(int(cold.sum())), redshift, f_bar=f_bar)
             return out
-        x_cold = rahmati_neutral_fraction(rho_mp, 1e4 * xp.ones_like(rho_mp), redshift, f_bar=f_bar)
+        x_cold = rahmati_neutral_fraction(n_fit, 1e4 * xp.ones_like(rho_mp), redshift, f_bar=f_bar)
         return xp.where(cold, x_cold, stored)
     if model == "rahmati_all":
         x = rahmati_neutral_fraction(n_H, T, redshift, f_bar=f_bar)
         sf = _arr(xp, cells.fields["sfr"]) > 0
         return xp.where(sf, rahmati_neutral_fraction(n_H, 1e4 * xp.ones_like(n_H), redshift, f_bar=f_bar), x)
-    raise ValueError(f"unknown x_HI model {model!r}; use 'stored_sf', 'stored', 'fake_sf' or 'rahmati_all'.")
+    raise ValueError(f"unknown x_HI model {model!r}; use one of {X_HI_MODELS}.")
 
 
 def fake_spectra_sf_threshold(h: float = 0.6774, t_0_star=2.27, T_SN=5.73e7, T_c=1000.0, A_0=573.0) -> float:

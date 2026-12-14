@@ -1,4 +1,4 @@
-"""Shared plotting style and the figures of the core notebooks (00-06, 10, and the periodic figures of 08).
+"""Shared plotting style and the figures of the core notebooks (00-06, 10, 11, and the periodic figures of 08).
 
 Two styles, switched with one call at the top of a notebook or script: ``use_style("paper")`` (the default: white
 background, black text and axes, publication look) and ``use_style("dark")`` (black background, white text, a soft glow
@@ -1773,6 +1773,126 @@ def plot_cylinder(
     h, lab = ax.get_legend_handles_labels()
     _legend(fig, h, lab, loc="upper left", bbox_to_anchor=(0.01, 0.93), fontsize=FONT_MIN["legend"], frameon=True, ncol=1)
     return fig, (ax, axf)
+
+
+def column_cmap():
+    """The map of a column density drawn under coloured lines (notebook 11): a neutral ramp from the background to the
+    foreground colour of the theme, through a dim blue-grey, on which every colour of the palette stays legible."""
+    from matplotlib.colors import LinearSegmentedColormap
+
+    return LinearSegmentedColormap.from_list("sjx_column", [BG, "#3C4654" if THEME == "dark" else "#9AA5B1", FG])
+
+
+def plot_halo_sightlines(
+    column,
+    half_size,
+    paths,
+    progress: float,
+    wavelength,
+    flux,
+    *,
+    colors,
+    labels,
+    notes=None,
+    rings=(),
+    cursor=None,
+    centre=None,
+    windows=(220.0, 12.0),
+    clim=(14.5, 21.5),
+    title=None,
+    scale_bar: float = 1.0,
+    fig=None,
+    figsize=(16, 15.2),
+):
+    """One frame of the animation of notebook 11: sightlines through a halo (top) and, one row per sightline below, the
+    flux it has absorbed so far, in a wide window and in a zoom.
+
+    column : (n_y, n_x) the column density of the gas seen by the camera [cm^-2] (``simulations.projected_column``);
+        half_size : (half width, half height) of the view [cMpc], centred on the halo.
+    paths : (K, 2, 2) the positions on the screen [cMpc] of the two ends of every sightline: [k, 0] the end nearest the
+        observer (s = 0), [k, 1] the far end. The light travels from the far end towards the observer.
+    progress : 0..1, the fraction of the path the light has crossed: the photons are at far + progress (near - far); the
+        crossed part of every path is drawn solid, the part ahead dashed.
+    wavelength : (N_v,) observed wavelength [Å]; flux : (K, N_v) the flux absorbed so far along every sightline.
+    colors, labels : one per sightline; notes : optional K texts written in the rows (e.g. the column crossed so far).
+    rings : [(radius [cMpc], label, linestyle)] circles about the centre of the view (a sphere, seen from any direction).
+    cursor : optional wavelength [Å] marked in every row (e.g. where gas at rest at the photons absorbs).
+    centre : the wavelength the windows are centred on (default: the middle of ``wavelength``); windows : the half widths
+        [Å] of the wide window and of the zoom. clim : the range of log10 of the column of the map.
+    Returns (fig, dict(map=ax, cbar=cax, wide=[K axes], zoom=[K axes])).
+    """
+    import matplotlib.patheffects as pe
+    from matplotlib.lines import Line2D
+
+    column, paths = np.asarray(column, dtype=float), np.asarray(paths, dtype=float)
+    lam, flux = np.asarray(wavelength, dtype=float), np.atleast_2d(np.asarray(flux, dtype=float))
+    hw, hh = half_size
+    K = paths.shape[0]
+    centre = float(0.5 * (lam[0] + lam[-1])) if centre is None else float(centre)
+    p = float(np.clip(progress, 0.0, 1.0))
+    halo = [pe.withStroke(linewidth=3.5, foreground=BG)]
+    fig = fig or plt.figure(figsize=figsize)
+    W, Hf = fig.get_size_inches()
+    y_map = 0.37  # the map fills the width (its aspect is the view's) above the spectra, which take 0.05-0.33
+    h_map = min(0.865 * W * hh / hw / Hf, 0.93 - y_map)
+    ax = fig.add_axes((0.035, y_map, 0.865, h_map))
+    cax = fig.add_axes((0.912, y_map + 0.05 * h_map, 0.014, 0.9 * h_map))
+    im = ax.imshow(
+        np.log10(np.maximum(column, 10.0 ** (clim[0] - 3))),
+        origin="lower",
+        extent=(-hw, hw, -hh, hh),
+        cmap=column_cmap(),
+        vmin=clim[0],
+        vmax=clim[1],
+        interpolation="bilinear",
+    )
+    fig.colorbar(im, cax=cax).set_label(r"projected $\log_{10} N_{\rm HI}\ [\mathrm{cm^{-2}}]$", fontsize=FONT_MIN["label"] - 3)
+    th = np.linspace(0.0, 2.0 * np.pi, 361)
+    for r, lab, ls in rings:
+        ax.plot(r * np.cos(th), r * np.sin(th), color=FG, lw=1.0, ls=ls, alpha=0.55, path_effects=[])
+        ax.text(r * np.cos(0.8), r * np.sin(0.8), " " + lab, color=FG, fontsize=FONT_MIN["annotation"], path_effects=halo)
+    for k in range(K):
+        near, far = paths[k]
+        here = far + p * (near - far)
+        ax.plot(*np.stack([near, here]).T, color=colors[k], lw=1.4, ls=(0, (4, 3)), alpha=0.6, path_effects=[])
+        neon_line(ax, *np.stack([here, far]).T, colors[k], lw=2.6)
+        for size, alpha, c in ((560, 0.12, colors[k]), (220, 0.28, colors[k]), (60, 1.0, FG)):
+            ax.scatter(*here, s=size, color=c, alpha=alpha, lw=0, zorder=10)
+    ax.set(xlim=(-hw, hw), ylim=(-hh, hh), xticks=[], yticks=[])
+    ax.plot([hw - 0.25 - scale_bar, hw - 0.25], [-hh + 0.2] * 2, color=FG, lw=2.5, path_effects=[])
+    ax.text(hw - 0.25 - scale_bar / 2, -hh + 0.27, f"{scale_bar:g} cMpc", color=FG, ha="center", va="bottom", fontsize=15)
+    handles = [Line2D([], [], color=c, lw=2.6, label=lab) for c, lab in zip(colors, labels)]
+    handles += [
+        Line2D([], [], color=FG, lw=2.6, label="crossed by the light"),
+        Line2D([], [], color=FG, lw=1.4, ls=(0, (4, 3)), alpha=0.6, label="ahead, towards the observer"),
+    ]
+    neon_legend(ax, handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncols=len(handles), frameon=False)
+    rows = {"wide": [], "zoom": []}
+    h_row, gap = 0.28 / K, 0.012
+    for k in range(K):
+        y0 = 0.33 - (k + 1) * h_row + gap
+        for name, x0, wdt, half in (("wide", 0.07, 0.55, windows[0]), ("zoom", 0.67, 0.29, windows[1])):
+            axx = fig.add_axes((x0, y0, wdt, h_row - gap))
+            on = (lam >= centre - 1.02 * half) & (lam <= centre + 1.02 * half)
+            axx.fill_between(lam[on], flux[k, on], 1.0, color=colors[k], alpha=0.2, lw=0)
+            axx.plot(lam[on], flux[k, on], color=colors[k], lw=1.6)
+            if cursor is not None and 0.0 < p < 1.0:
+                axx.axvline(cursor, color=colors[k], lw=1.0, alpha=0.6, path_effects=[])
+            axx.set(xlim=(centre - half, centre + half), ylim=(-0.06, 1.12), yticks=[0, 1])
+            axx.tick_params(labelsize=FONT_MIN["tick"] - 3)
+            if k < K - 1:
+                axx.set_xticklabels([])
+            rows[name].append(axx)
+        rows["wide"][k].set_ylabel(r"$F$", fontsize=FONT_MIN["label"] - 4)
+        if notes is not None:
+            rows["wide"][k].text(
+                0.01, 0.12, notes[k], transform=rows["wide"][k].transAxes, color=colors[k], fontsize=15, path_effects=halo
+            )
+    rows["wide"][-1].set_xlabel(r"observed wavelength $\lambda$ [Å]", fontsize=FONT_MIN["label"] - 4)
+    rows["zoom"][-1].set_xlabel(r"zoom: $\lambda$ [Å]", fontsize=FONT_MIN["label"] - 4)
+    if title:
+        fig.text(0.035, y_map + h_map + 0.045, title, fontsize=FONT_MIN["title"], color=FG, va="bottom")
+    return fig, dict(map=ax, cbar=cax, **rows)
 
 
 # --------------------------------------------------------------------------- tutorial figures (third pass)

@@ -62,7 +62,7 @@ calls in float64).
 
 ## float32 against float64
 
-| quantity (TNG50-4, 4 skewers, 1 km/s pixels; the streaming route) | default mode | matched mode |
+| quantity (TNG50-4, 4 skewers, 1 km/s pixels; the streaming route) | default mode | matched mode (fake_spectra 2aebe44, now matched_v0) |
 |---|---|---|
 | Lyα: max \|ΔF\|, rms ΔF | 3.1e-6, 4.0e-7 | 1.7e-7, 1.9e-8 |
 | Lyα: max \|Δτ/τ\| (τ > 1e-6 τ_max) | 2.8e-5 | 5.5e-7 |
@@ -72,8 +72,10 @@ calls in float64).
 The same cells in both (the store is float32 in both, above): the residual is the τ sum's. In the default mode it is
 the rounding of the float32 kernels (the offsets of the pixels from the line centres, the integrated profile); the
 earlier default (midpoint sums of 0.25 km/s pieces) had 1.1e-5 / 1.7e-6 for Lyα. The matched mode forms its detunings
-from float64 offsets on the host (`core.tau_engine.per_cell_line_tau`), hence its smaller residual in F. τ is returned
-in the working dtype (float64 when the precision is float64).
+from float64 offsets on the host (`core.tau_engine.per_cell_line_tau`), hence its smaller residual in F. The matched
+column was measured before the matched mode followed fake_spectra bee01c8 (its chords then had 7 points; now 17 to 257,
+the same detunings from float64 offsets), and has not been measured again. τ is returned in the working dtype (float64
+when the precision is float64).
 
 ## Tests
 

@@ -25,14 +25,21 @@ from skewerjax.core.constants import phys
 from skewerjax.core.spectral import frequency_offset_GHz
 from skewerjax.core.voigt import log10_voigt, voigt_harris
 
-# The constants of the thermal width b^2 = 2 k_B T / m: (b / b_CODATA)^2 at equal T and mass number A. "codata" (default):
-# k_B / (A m_u). "fake_spectra": its C engine's k_B / (A m_p) (absorption.cpp L24, L158; absorption.h L4 labels PROTONMASS
-# "1 a.m.u"): 0.992777 of the default, applied as a factor of T inside the profile only (``b_constants`` of
-# ``core.compute_optical_depth``).
+# The constants of the thermal width b^2 = 2 k_B T / m: (b / b_CODATA)^2 at equal T and mass number A, applied as a
+# factor of T inside the profile only (``b_constants`` of ``core.compute_optical_depth``). "codata" (default):
+# k_B / (A m_u). fake_spectra's C engine takes b^2 = 2 k_B T / (amumass PROTONMASS) (absorption.cpp L24, L158), with
+# its own k_B and m_p:
+# * "fake_spectra" (fake_spectra 2aebe44, the matched_v0 mode): amumass = A, the atomic weight, so the mass is A m_p,
+#   0.72 % heavier than A m_u: 0.992777 of the default (fixed in bee01c8; reproduced by matched_v0);
+# * "fake_spectra_amu" (fake_spectra bee01c8, the matched mode): amumass = A / 1.007276 (``line_data.py``
+#   PROTON_MASS_AMU = m_p / m_u), the mass A m_u: 1 + 3e-7 of the default (its k_B and m_p / 1.007276 against CODATA).
 _FAKE_SPECTRA_BOLTZMANN, _FAKE_SPECTRA_PROTONMASS = 1.3806504e-16, 1.67262178e-24  # [erg / K], [g]
+FAKE_SPECTRA_PROTON_MASS_AMU = 1.007276  # line_data.py (bee01c8): m_p / m_u, the masses' conversion
 B2_RATIOS = {
     "codata": 1.0,
     "fake_spectra": (_FAKE_SPECTRA_BOLTZMANN / _FAKE_SPECTRA_PROTONMASS) / (phys.kB_erg_per_K * phys.g_to_amu),
+    "fake_spectra_amu": (_FAKE_SPECTRA_BOLTZMANN * FAKE_SPECTRA_PROTON_MASS_AMU / _FAKE_SPECTRA_PROTONMASS)
+    / (phys.kB_erg_per_K * phys.g_to_amu),
 }
 
 

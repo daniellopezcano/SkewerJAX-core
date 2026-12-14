@@ -41,8 +41,8 @@ options):
   ``jit``, ``per_piece`` or a non-uniform grid.
 
 Two optional schemes evaluate the sum per cell instead (``tau_engine.per_cell_line_tau``): fake_spectra's pixel average
-and its early stop (``pixel_average``, ``tautail`` of ``compute_optical_depth``), on windows around each cell's line
-centre.
+and its early stop (``pixel_average``, ``tautail`` and ``tautail_metals`` of ``compute_optical_depth``), on windows around
+each cell's line centre.
 """
 
 from __future__ import annotations
@@ -599,6 +599,26 @@ def _cast_pieces(pieces: Pieces, dtype) -> Pieces:
 
 
 METHODS = ("auto", "windowed", "dense")
+# fake_spectra bee01c8 (``spectra.py`` L733-L737) stops metal lines at tautail / 1000: the lines of species heavier than
+# 4.5 (its masses in m_p; here in m_u: only H and He are lighter either way). 2aebe44 used tautail for every line.
+METAL_MASS = 4.5
+
+
+def line_tautails(line_bundle, tautail: float | None, tautail_metals: float | None = None) -> list:
+    """The early stop of every line of ``line_bundle``: ``tautail``, or ``tautail_metals`` for the metal lines (mass >
+    ``METAL_MASS``) when given (fake_spectra bee01c8: tautail_metals = tautail / 1000)."""
+    if tautail is not None and not tautail > 0:
+        raise ValueError(f"tautail must be None or a threshold > 0, got {tautail!r}.")
+    if tautail_metals is not None and (tautail is None or not tautail_metals > 0):
+        raise ValueError(f"tautail_metals must be None or a threshold > 0 with tautail, got {tautail_metals!r}.")
+    if tautail_metals is None:  # (no mass read: the line bundle may be traced)
+        return [None if tautail is None else float(tautail)] * line_bundle.n_lines
+    mass = np.asarray(line_bundle.mass_amu, dtype=np.float64)
+    metal = mass > METAL_MASS
+    return [
+        None if tautail is None else float(tautail_metals if (tautail_metals is not None and metal[j]) else tautail)
+        for j in range(line_bundle.n_lines)
+    ]
 
 
 def compute_optical_depth(
@@ -630,7 +650,9 @@ def compute_optical_depth(
     b_constants: str = "codata",
     pixel_average: bool = False,
     tautail: float | None = None,
+    tautail_metals: float | None = None,
     chord_weight: float | None = None,
+    chord_quadrature: str = "interior",
     return_info: bool = False,
 ) -> jnp.ndarray:
     """tau (N_lines, N_sk, N_v) of every line along every skewer (F = exp(-tau)): the sum over the pieces of ``source``.
@@ -648,7 +670,9 @@ def compute_optical_depth(
         which cosmology of the bundle's scale factors (bundle sources only).
     deposition : see ``core.absorbers.cell_pieces`` (bundle sources only; default "voronoi": the cell crossings of
         straight paths, the sampled dual-segment pieces of curved ones; "voronoi_segments": the dual-segment pieces of
-        every path); chord_weight : ``deposition="tophat_chords"`` only (``core.deposition.tophat_chord_segments``).
+        every path); chord_weight, chord_quadrature : ``deposition="tophat_chords"`` only (``core.absorbers.cell_pieces``:
+        fake_spectra 2aebe44's 7 interior points of weight ``chord_weight``, or bee01c8's ``"trapezoid"``, whose number of
+        points follows the thermal width b with ``b_constants``).
     line_frame : "own" (default): each line on its own line-centred axis; "reference": every line evaluated directly on
         the reference line's axis (``LineBundle.ref_line_id``), at v + delta_v_j: the lines share one axis exactly, with
         no shift, interpolation or wrap (review notes, relative line-centred velocity units).
@@ -688,14 +712,18 @@ def compute_optical_depth(
         c ln(a_dagger / a(y)) (the frame) or (aH)_ref y (fake_spectra). Only the line centres change.
     aH_ref : None (default: the frame's aH at the first point of each skewer; for the toy boxes ``ToyBoxes.aH``) or a
         scalar [km/s per cMpc], "linear" only.
-    b_constants : the constants of the thermal width b^2 = 2 k_B T / m. "codata" (default): k_B / (A m_u). "fake_spectra":
-        its C engine's k_B / (A m_p) (``absorption.cpp`` L24, L158; ``absorption.h`` L4), 0.72 % lower in b^2.
+    b_constants : the constants of the thermal width b^2 = 2 k_B T / m (``line_profiles.B2_RATIOS``). "codata" (default):
+        k_B / (A m_u). "fake_spectra_amu": fake_spectra bee01c8's C engine, its k_B / (A m_p / 1.007276) (``absorption.cpp``
+        L24, L158; ``line_data.py``), 3e-7 above the default. "fake_spectra": 2aebe44's k_B / (A m_p) (``absorption.h``
+        L4), 0.72 % lower in b^2 (fixed in bee01c8; reproduced by matched_v0).
     pixel_average : fake_spectra's average over the pixel (``singleabs.h:tau_kern_outer`` L133-L155): a cell of Doppler
         width b >= 2 dv keeps the centre, a narrower one takes the trapezoid on 2 ceil(dv / b) + 1 points of the pixel.
-    tautail : None (default): full profiles. A threshold (fake_spectra's is 1e-7, ``spectra.py`` L145): its early stop per
+    tautail : None (default): full profiles. A threshold (fake_spectra's is 1e-7, ``spectra.py`` L156): its early stop per
         cell (``absorption.cpp`` L253-L281). Needs the cell of every piece and a uniform grid (over exactly the period,
         with ``velocity_period``). ``pixel_average`` and ``tautail`` evaluate the pieces of each cell together
         (``tau_engine.per_cell_line_tau``); eager.
+    tautail_metals : None (default: ``tautail`` for every line, fake_spectra 2aebe44) or the threshold of the metal
+        lines (``line_tautails``: fake_spectra bee01c8's tautail / 1000 = 1e-10, ``spectra.py`` L733-L737).
     return_info : also return dict(route ("crossings" or "pieces"), method ("windowed" / "per_cell" / "dense"), shape,
         n_v, line_frame, velocity_period (the (N_sk,) periods or None), resolution (midpoint only), pieces_info (the
         crossings' or ``cell_pieces``'s), engine (per line: the window levels, n_full, D_x, wing_tolerance), tau_max
@@ -723,8 +751,7 @@ def compute_optical_depth(
         raise ValueError(f"method must be one of {METHODS}, got {method!r}.")
     if wing_tolerance is not None and not wing_tolerance > 0:
         raise ValueError(f"wing_tolerance must be None or > 0, got {wing_tolerance!r}.")
-    if tautail is not None and not tautail > 0:
-        raise ValueError(f"tautail must be None or a threshold > 0, got {tautail!r}.")
+    tautails = line_tautails(line_bundle, tautail, tautail_metals)
     per_cell = bool(pixel_average) or tautail is not None
     if per_cell and per_piece:
         raise ValueError("pixel_average and tautail sum over the cells: per_piece does not apply.")
@@ -831,7 +858,7 @@ def compute_optical_depth(
             wing_tolerance,
             work,
             devices,
-            tautail,
+            tautails,
             pixel_average,
         )
         if not return_info:
@@ -874,6 +901,8 @@ def compute_optical_depth(
             ii_cosmology=ii_cosmology,
             deposition=deposition,
             chord_weight=chord_weight,
+            chord_quadrature=chord_quadrature,
+            b_constants=b_constants,
             return_info=return_info,
         )
         if return_info:
@@ -941,7 +970,7 @@ def compute_optical_depth(
             wing_tolerance,
             work,
             devices,
-            tautail,
+            tautails,
             pixel_average,
         )
         if not return_info:
@@ -1087,8 +1116,12 @@ def _bundle_periods(velocity_period, frame, n_sk: int, hubble_flow: str, aH_ref)
 
 
 def _engine(contr, vv, n_sk, line_bundle, P, profile, detuning, voigt, wing_tolerance, dtype, devices, tautail, pixel_average):
-    """tau (N_lines, N_sk, N_v) from the contributions of every line: the windowed engine, or the per-cell schemes."""
+    """tau (N_lines, N_sk, N_v) from the contributions of every line: the windowed engine, or the per-cell schemes.
+    ``tautail``: one threshold (or None) for every line, or a list of one per line (``line_tautails``)."""
     from skewerjax.core import tau_engine as te
+
+    tautails = list(tautail) if isinstance(tautail, (list, tuple)) else [tautail] * len(contr)
+    tautail = next((t for t in tautails if t is not None), None)  # (the log only)
 
     logger.debug(
         "compute_optical_depth: %d lines x %d skewers, %s contributions, %d velocities (%s, profile %s, voigt %s, detuning %s, "
@@ -1108,7 +1141,7 @@ def _engine(contr, vv, n_sk, line_bundle, P, profile, detuning, voigt, wing_tole
     lam = np.asarray(line_bundle.lambda0_A, dtype=np.float64)
     taus, eng = [], []
     for j, c in enumerate(contr):
-        if tautail is not None or pixel_average:
+        if tautails[j] is not None or pixel_average:
             t, inf = te.per_cell_line_tau(
                 c,
                 vv[j],
@@ -1118,7 +1151,7 @@ def _engine(contr, vv, n_sk, line_bundle, P, profile, detuning, voigt, wing_tole
                 profile=profile,
                 detuning=detuning,
                 voigt=voigt,
-                tautail=tautail,
+                tautail=tautails[j],
                 pixel_average=pixel_average,
                 dtype=dtype,
                 devices=devices,

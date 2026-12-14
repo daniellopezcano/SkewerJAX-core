@@ -26,9 +26,11 @@ Inside a piece the gas properties are constant; the core sums the optical depth 
   uniform density (3 / 4 pi) n (``absorption.cpp:tophat_kern_frac`` L112-L118). The overlap of
   every sphere with every half-segment is solved exactly (a quadratic in t). Spheres overlap, so a
   segment has several pieces with *different* T and v: the representation is multi-valued.
-* ``tophat_chord_segments`` (fake_spectra's quadrature of those spheres, ``singleabs.h`` L100-L118): every chord of a
-  sphere with a straight path is sampled at its 7 interior points, instead of the exact overlaps. With its weights
-  (1/8 per point) a chord holds 7/8 of its column, the one deposition that does not conserve it (``chord_weight``).
+* ``tophat_chord_segments`` (fake_spectra's quadrature of those spheres, ``singleabs.h``): every chord of a sphere with
+  a straight path is sampled at points instead of the exact overlaps. fake_spectra bee01c8's trapezoid (``ngrid``:
+  ``core.crossings.absorber_ngrid`` intervals per chord and species, from its thermal width) keeps the whole column;
+  2aebe44's 7 interior points of weight 1/8 kept 7/8 of it (``chord_weight``; fixed in bee01c8, reproduced by
+  matched_v0), the one deposition that did not conserve it.
 
 Every other deposition conserves the column by construction (sum of piece lengths x density), for
 any spacing, because the lengths are exact segment integrals; only *where* inside the piece the
@@ -70,6 +72,9 @@ class SegmentComponents:
     weight : float, density per n_cell inside the piece (1 Voronoi, 3/4pi top hat).
     kind : "voronoi", "tophat" or "tophat_chords".
     diagnostics : dict (e.g. the k-nearest-neighbour guarantee, the largest nearest-generator distance).
+    tag : None, or (N_sk, N, K) int: the species each piece belongs to (an index into the species of the deposition;
+        -1: every one). bee01c8's chords (``tophat_chord_segments`` with ``ngrid``): the points of a chord depend on the
+        thermal width of each species, so the pieces hold the points of every species, each for its own only.
     """
 
     cell: np.ndarray
@@ -78,6 +83,7 @@ class SegmentComponents:
     weight: float
     kind: str
     diagnostics: dict
+    tag: np.ndarray | None = None
 
     @property
     def n_components(self) -> np.ndarray:
@@ -96,12 +102,18 @@ class SegmentComponents:
             self.weight,
             self.kind,
             self.diagnostics,
+            None if self.tag is None else take(self.tag)[..., :k],
         )
 
-    def column_lengths(self, n_cells) -> np.ndarray:
-        """(N_sk, N) sum over components of weight x n_cell x length [n units x cMpc]."""
+    def mine(self, tag: int) -> np.ndarray:
+        """(N_sk, N, K) bool: the pieces of species ``tag`` (every live piece without tags)."""
+        live = self.cell >= 0
+        return live if self.tag is None else live & ((self.tag == tag) | (self.tag < 0))
+
+    def column_lengths(self, n_cells, tag: int = 0) -> np.ndarray:
+        """(N_sk, N) sum over components of weight x n_cell x length [n units x cMpc] (of species ``tag`` if tagged)."""
         n = np.asarray(n_cells, dtype=np.float64)
-        return (self.weight * np.where(self.cell >= 0, n[np.maximum(self.cell, 0)], 0.0) * self.length).sum(axis=-1)
+        return (self.weight * np.where(self.mine(tag), n[np.maximum(self.cell, 0)], 0.0) * self.length).sum(axis=-1)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -710,22 +722,29 @@ def tophat_segments(points, gas_positions, gas_size, box: float | None, *, chunk
     ).compact()
 
 
-CHORD_POINTS = 7  # the interior points of fake_spectra's chord quadrature: NGRID - 1 (singleabs.h L9, L102)
+CHORD_POINTS = 7  # the interior points of fake_spectra 2aebe44's chord quadrature: NGRID - 1 (singleabs.h L9, L102)
 
 
 def tophat_chord_segments(
-    points, gas_positions, gas_size, box: float | None, *, chord_weight: float | None = None
+    points, gas_positions, gas_size, box: float | None, *, chord_weight: float | None = None, ngrid=None
 ) -> SegmentComponents:
     """fake_spectra's chord quadrature of its top-hat spheres (radius ``gas_size`` = V^(1/3)) along straight paths.
 
     The chord of half-length z_r = sqrt(h^2 - dr^2) of every sphere touching the path (``absorption.cpp`` L235) is
-    sampled at its interior points s_c + z_r (k / 4 - 1), k = 1..7 (``singleabs.h`` L100-L118; NGRID = 8), each one a
-    piece at that position, of density (3 / 4 pi) n (L106) and length 2 z_r w. The chords come from the candidate pairs
-    of ``core.crossings.straight_chords`` (index arithmetic on the paths' plane: no scan of every cell per path).
+    sampled at points (``core.crossings.Chords.points``), each one a piece at that position, of density (3 / 4 pi) n
+    (``singleabs.h``) and length its quadrature weight. The chords come from the candidate pairs of
+    ``core.crossings.straight_chords`` (index arithmetic on the paths' plane: no scan of every cell per path).
 
-    chord_weight : the weight w of every point. None (default): 1/7, so that the chord keeps its whole column. 1/8:
-        fake_spectra's (``deltav`` = 2 v_high / NGRID, L100, L116): the two end points, which have zero weight for an SPH
-        kernel, are dropped (L97-L99), so a top hat integrates 7/8 of its column.
+    ngrid : None (default): fake_spectra 2aebe44's quadrature, the interior points s_c + z_r (k / 4 - 1), k = 1..7
+        (``singleabs.h`` L100-L118; NGRID = 8), each of length 2 z_r w. A callable instead: fake_spectra bee01c8's
+        trapezoid, ``ngrid(chords)`` -> a list of (n_chords,) ngrid, one per species (``core.crossings.absorber_ngrid``,
+        from the thermal width of the species): the ngrid + 1 points s_c + z_r (2 i / ngrid - 1), i = 0..ngrid, of
+        length 2 z_r / ngrid (half at the ends), the whole column. The pieces then hold the points of every species,
+        each tagged with its species (``SegmentComponents.tag``: index into that list).
+    chord_weight : 2aebe44's quadrature only: the weight w of every point. None (default): 1/7, so that the chord keeps
+        its whole column. 1/8: fake_spectra 2aebe44's (``deltav`` = 2 v_high / NGRID, L100, L116): the two end points,
+        which have zero weight for an SPH kernel, were dropped (L97-L99), so a top hat integrated 7/8 of its column
+        (fixed in bee01c8; reproduced by matched_v0).
 
     Parameters
     ----------
@@ -740,6 +759,8 @@ def tophat_chord_segments(
 
     if chord_weight is not None and not chord_weight > 0:
         raise ValueError(f"chord_weight must be None or > 0, got {chord_weight!r}.")
+    if chord_weight is not None and ngrid is not None:
+        raise ValueError("chord_weight applies to 2aebe44's quadrature (ngrid=None), not to bee01c8's trapezoid.")
     w = 1.0 / cx.CHORD_POINTS if chord_weight is None else float(chord_weight)
     pts = np.asarray(points, dtype=np.float64)
     n_sk, n_p = pts.shape[:2]
@@ -747,16 +768,24 @@ def tophat_chord_segments(
         raise ValueError("deposition='tophat_chords' needs straight paths (fake_spectra's sightlines).")
     paths = cx.paths_from_points(pts, box)
     ch = cx.straight_chords(paths, np.asarray(gas_positions, dtype=np.float64), np.asarray(gas_size, dtype=np.float64))
-    idx, s, ln = ch.points(w)
+    if ngrid is None:
+        idx, s, ln = ch.points(w)
+        tg = np.full(idx.size, -1, np.int64)
+        info = dict(chord_quadrature="interior", chord_points=cx.CHORD_POINTS, chord_weight=w)
+    else:  # the union of the points of every species, each tagged with its own
+        per = [ch.points(ngrid=n) for n in ngrid(ch)]
+        idx, s, ln = (np.concatenate([q[i] for q in per]) for i in range(3))
+        tg = np.concatenate([np.full(q[0].size, t, np.int64) for t, q in enumerate(per)])
+        info = dict(chord_quadrature="trapezoid", n_species=len(per))
     k_of = ch.path[idx]
     c = ch.cell[idx]
     L = paths.length[k_of]
     if box is None or not np.allclose(paths.length, box, rtol=1e-9):
         inside = (s >= 0.0) & (s <= L)
-        k_of, c, s, ln = k_of[inside], c[inside], s[inside], ln[inside]
+        k_of, c, s, ln, tg = k_of[inside], c[inside], s[inside], ln[inside], tg[inside]
     s_pt = path_geometry(pts)["s"]
     order = np.lexsort((s, k_of))
-    k_of, c, s, ln = k_of[order], c[order], s[order], ln[order]
+    k_of, c, s, ln, tg = k_of[order], c[order], s[order], ln[order], tg[order]
     i = np.empty(s.size, np.int64)
     for k in np.unique(k_of):
         sel = np.flatnonzero(k_of == k)
@@ -768,9 +797,11 @@ def tophat_chord_segments(
     slot = np.arange(key.size) - np.concatenate([[0], np.cumsum(cnt)[:-1]])[key[o2]]
     cell = np.full((n_sk * n_p, K), -1, dtype=np.int64)
     length, offset = np.zeros(cell.shape), np.zeros(cell.shape)
+    tag = np.full(cell.shape, -1, dtype=np.int64)
     cell[key[o2], slot] = c[o2]
     length[key[o2], slot] = ln[o2]
     offset[key[o2], slot] = (s - s_pt[k_of, i])[o2]
+    tag[key[o2], slot] = tg[o2]
     shp = (n_sk, n_p, K)
     return SegmentComponents(
         cell.reshape(shp),
@@ -778,7 +809,8 @@ def tophat_chord_segments(
         offset.reshape(shp),
         TOPHAT_NORM,
         "tophat_chords",
-        dict(chord_points=cx.CHORD_POINTS, chord_weight=w),
+        info,
+        None if ngrid is None else tag.reshape(shp),
     )
 
 

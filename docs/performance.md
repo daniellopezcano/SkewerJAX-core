@@ -193,38 +193,60 @@ more, also when the skewers are clustered in part of the box), `threads` the thr
 ### D4. The matched mode on the same route
 
 **What it computes.** The matched mode reproduces fake_spectra's own calculation: every cell is a sphere of radius
-h = V^(1/3) touching the line along a chord of half length z = √(h² − r²), sampled at 7 points with the top-hat
-weights, in fake_spectra's frame (the linear Hubble flow, its constants, its density conversion), and each cell is one
-absorber whose walk over the pixels stops at the first pixel below `tautail` = 10⁻⁷ on each side, with the trapezoid
-over each pixel for cells narrower than two pixels (`pixel_average`). The mode keeps all of it; what changed is how it
-is computed.
+h = V^(1/3) touching the line along a chord of half length z = √(h² − r²), sampled at N + 1 points by the trapezoid
+rule (N = `absorber_ngrid`: max(8, ⌈2 v_high/b⌉) doubled for the top hat, at most 256, so 16 to 256), in
+fake_spectra's frame (the linear Hubble flow, its constants, its density conversion), and each cell is one absorber
+whose walk over the pixels stops at the first pixel below `tautail` on each side (10⁻⁷, 10⁻¹⁰ for the metal lines),
+with the trapezoid over each pixel for cells narrower than two pixels (`pixel_average`). That is fake_spectra bee01c8
+(its pull request 77); `"matched_v0"` keeps 2aebe44, before it: 7 interior points per chord of weight 1/8 (7/8 of the
+column, fixed in bee01c8), `tautail` 10⁻⁷ for every line, and the masses A m_p. The mode keeps all of it; what changed
+is how it is computed.
 
 - **The chords** come from the same candidate pairs as the crossings (`core.crossings.straight_chords`, reach h: the
   spheres that touch the line), in the same pass and tiles as the default (`simulations.stream`: the matched physics is
   the second configuration of the pass), with fake_spectra's periodic image (the one nearest the middle of the path).
-- **One contribution per chord**: its 7 points are equally spaced in line centre (the chord is straight and the flow
-  linear), so a chord is its middle line centre, its spacing and its total amplitude, and the kernel generates the 7
-  points (`LineContributions.spacing`). The host prepares 7× fewer rows.
+- **One contribution per chord**: its points are equally spaced in line centre (the chord is straight and the flow
+  linear), so a chord is its middle line centre, its spacing, its N (`LineContributions.ngrid`) and its total
+  amplitude, and the kernel generates the points (`LineContributions.spacing`): the host prepares 17 to 257 times fewer
+  rows (matched_v0: 7). Chords of similar N share a kernel of 2^m + 1 points (17, 33, …, 257), the extra points of
+  weight zero.
 - **The walk on a window** (`tau_engine.per_cell_line_tau`): each cell is evaluated on a window of pixels around its
   centre pixel sized from its peak and its damping wing (where τ₀ a / (√π u²) falls below `tautail`), the walk is a
   min / max reduction over the window (the first pixel below `tautail` each way), and a cell whose walk reaches the
   edge of its window is done again with the next window (4 … 32,768 pixels): the result is the full-grid walk's.
 - **Core and wing**: beyond 10 Doppler widths from its extreme points every point of a cell is in its Lorentz wing, so
-  there the cell is evaluated once per pixel from four moments of its points (the series of D3) instead of 7 times;
-  the core, 32–256 pixels, is evaluated point by point. With 8 Doppler widths instead of 10 the agreement with
-  fake_spectra degrades (Lyα rms 7.7e-7), with 10 it is unchanged.
+  there the cell is evaluated once per pixel from four moments of its points (the series of D3) instead of once per
+  point; the core, 32–256 pixels, is evaluated point by point. With 8 Doppler widths instead of 10 the agreement with
+  fake_spectra (2aebe44) degrades (Lyα rms 7.7e-7), with 10 it is unchanged.
 - **On the CPU** the windows are added on the host in parallel over skewers (as in D3).
 
-| matched, CPU | τ per TNG50-2 skewer |
+| matched_v0 (fake_spectra 2aebe44), CPU | τ per TNG50-2 skewer |
 |---|---|
 | old (dense per-cell walk, 7 pieces per chord) | 126 ms |
 | windows, reductions, compact chords, core/wing, one CPU device | 8.8 ms |
 | the same on two CPU devices (§5) | 6.3 ms |
 
-**Accuracy.** Matched against fake_spectra on 64 TNG50-4 skewers: Lyα rms ΔF 1.3e-7 (old 2.5e-7), max 3.9e-6; Si III
-rms 5e-9. Over every skewer of the timing runs above: Lyα rms ΔF 6.7e-8 (16 skewers) to 1.9e-7 (16,384 and 65,536 TNG50-2
-skewers; 2.0e-7 on TNG50-4 and -3), Si III 6e-9 to 3.3e-8, within the 3e-7 of the target. The largest single-pixel
-difference is 1.3e-4 (Lyα, 65,536 skewers).
+**The two versions.** The matched mode of bee01c8 generates more points per chord: on TNG50-4 at z = 3 every Lyα
+chord gets the minimum, N = 16 (17 points, against 7), and Si III, with a thermal width √28 times smaller, 16 to 76
+(on a tile of notebook 09).
+Measured in one run on the same store (`tiles_optical_depth`, Lyα and Si III, 32² skewers along y, 1 km/s pixels, one
+CPU device, after compilation):
+
+| τ per skewer, one CPU device | matched_v0 (2aebe44) | matched (bee01c8) |
+|---|---|---|
+| TNG50-4 | 4.9 ms | 9.2 ms |
+| TNG50-2 | 13.0 ms | 21.7 ms |
+
+so bee01c8's quadrature costs 1.7–1.9 times 2aebe44's. (The 13.0 ms of matched_v0 here against the 8.8 ms of the table
+above: another run, other skewers and tiles; compare within a table.)
+
+**Accuracy.** matched_v0 against fake_spectra (ff5844d, the base of PR 77, whose options are 2aebe44's) on 64 TNG50-4
+skewers: Lyα rms ΔF 1.3e-7 (old 2.5e-7), max 3.9e-6; Si III rms 5e-9. Over every skewer of the timing runs above: Lyα
+rms ΔF 6.7e-8 (16 skewers) to 1.9e-7 (16,384 and 65,536 TNG50-2 skewers; 2.0e-7 on TNG50-4 and -3), Si III 6e-9 to
+3.3e-8, within the 3e-7 of the target. The largest single-pixel difference is 1.3e-4 (Lyα, 65,536 skewers). matched
+against fake_spectra bee01c8, on the 16 TNG50-4 skewers of SkewerJAX-fake_spectra's `tests/check.py` (3 km/s pixels):
+Lyα rms ΔF 1.1e-7 (max 4.0e-6), Si III 1.0e-8 (max 7.0e-7); matched_v0 against ff5844d on the same: 1.5e-7 (max
+3.9e-6) and 1.0e-8. The larger runs have not been redone with bee01c8.
 
 
 ### D5. Fixed costs and few skewers
@@ -364,8 +386,8 @@ ranks).
 
 ## 7. Limits and ideas
 
-- **TNG50-4, matched mode.** On the smallest box the matched engine's τ (2.4 ms per skewer, 39 s at 128²) dominates
-  the matched entry (42.4 s, against 25.3 s for the default CPU entry). The targets of this work are for TNG50-2.
+- **TNG50-4, matched mode.** On the smallest box the matched engine's τ (2.4 ms per skewer, 39 s at 128²; matched_v0,
+  fake_spectra 2aebe44) dominates the matched entry (42.4 s, against 25.3 s for the default CPU entry). The targets of this work are for TNG50-2.
 - **The pass is bound by the disk.** Cold, TNG50-2 reads at 2.5 GB/s: ~50 s for every page, which the pass reaches from
   ~256 skewers on. Below that it reads the geometry of every cell (38 GB) and the other datasets of a few rows; a
   spatially sorted snapshot, or an index of the cells by region, would read less.
@@ -389,7 +411,8 @@ ranks).
   256² from 78-85 s to 60 s; more threads add memory (~1 GB per tile in preparation) without speed, the GPU's own
   dispatch on the host being then the limit.
 - **The matched mode** keeps fake_spectra's per-cell walk (`tautail`), which costs 6.3 ms per skewer, 1.7× the default
-  engine; it exists to reproduce fake_spectra, not to be fast.
+  engine (matched_v0, fake_spectra 2aebe44's 7 points per chord; bee01c8's 17 to 257 points cost 1.7–1.9 times more,
+  D4); it exists to reproduce fake_spectra, not to be fast.
 - **The accuracy target's literal reference.** Against the earlier default at 0.125 km/s in float64, the new default
   meets the rms (8.6e-7 ≤ 1e-6) but not the maximum for Si III (2.8e-5 > 2e-5): that reference is itself 2.7e-5 from the
   converged result at that pixel (§D2), so the comparison with the converged result is the meaningful one (rms 4.2e-7,

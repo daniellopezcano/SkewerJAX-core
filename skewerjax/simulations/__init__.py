@@ -11,9 +11,10 @@ Snapshots: read hydro (or FGPA-painted N-body) snapshots and turn them into the 
 peculiar velocity: the same container as the toy fields), either for a region of the box (``snapshot_cells``, no
 skewers) or for the cells within reach of a set of skewers (``selection``, streamed from disk;
 ``SimulationSkewers.to_cells``). ``snapshot_skewers`` (``SimulationSkewers``) then runs the core's route (deposition,
-``core.absorbers``, ``core.compute_optical_depth``) for any options; ``maps`` projects slabs of the gas and cuts the Voronoi cells by a plane, for figures.
+``core.absorbers``, ``core.compute_optical_depth``) for any options; ``maps`` projects slabs of the gas, cuts the Voronoi cells by a plane and projects cells towards any camera, for figures.
 ``stream`` is the route for many axis-aligned skewers (one pass over the snapshot, then tiles of skewers), and ``modes``
-its two configurations, the default and fake_spectra's (the matched mode). The production runs (many skewers stored on
+its configurations: the default, and fake_spectra's (the matched mode, following fake_spectra bee01c8; matched_v0, the
+same before its PR 77, 2aebe44). The production runs (many skewers stored on
 disk, read back later) are SkewerJAX-convergence, which composes these public functions.
 
 Depends on ``skewerjax.core`` only (``tests/test_core.py`` checks the import graph); the boundary with the core is
@@ -23,12 +24,15 @@ Depends on ``skewerjax.core`` only (``tests/test_core.py`` checks the import gra
 from skewerjax.simulations.gas_cells import GasCells
 from skewerjax.simulations.gas_physics import HI, CloudyIonTable, Ion, ion_from_species, ion_properties
 from skewerjax.simulations.grf import PowerLawGRF
-from skewerjax.simulations.maps import slab_projection, voronoi_slice
+from skewerjax.simulations.maps import camera_basis, projected_column, slab_projection, voronoi_slice
 from skewerjax.simulations.modes import (
     DEFAULT_CELLS,
+    FAKE_SPECTRA,
     MATCHED_CELLS,
+    MATCHED_V0_CELLS,
     matched_tau,
     midpoint_accuracy,
+    mode_cells,
     mode_options,
     nested_grid,
     reference_index,

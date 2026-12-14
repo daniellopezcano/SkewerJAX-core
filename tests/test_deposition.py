@@ -516,7 +516,8 @@ def test_the_defaults_change_nothing():
 
 
 def test_chord_points_of_a_sphere():
-    """singleabs.h L100-L118: 7 interior points s_c + z_r (k/4 - 1), each of length 2 z_r w; the column is 7/7 or 7/8."""
+    """fake_spectra 2aebe44 (singleabs.h L100-L118; matched_v0): 7 interior points s_c + z_r (k/4 - 1), each of length
+    2 z_r w; the column is 7/7 or 7/8."""
     gas = Cells(
         np.array([[3.0, 5.0 + 0.3, 5.0]]),
         np.array([0.5**3]),
@@ -563,6 +564,7 @@ def test_chords_wrap_at_the_seam_and_a_short_path_drops_them():
 
 @float64_only
 def test_chord_weight_is_seven_eighths_of_the_column():
+    """fake_spectra 2aebe44 (matched_v0): its chord weight 1/8 keeps 7/8 of the column (fixed in bee01c8)."""
     gas, pts = toy_gas(), toy_points(4.0)
     v, _ = grid(200)
     full = cell_pieces(gas, LYA_2, points=pts, frame=frame(), a_data=A, deposition="tophat_chords")
@@ -581,6 +583,212 @@ def test_chord_weight_is_seven_eighths_of_the_column():
     np.testing.assert_allclose(col(full), col(exact), rtol=1e-2)  # the same chords; the seam and the touch rule at most differ
 
 
+# --------------------------------------------------------------------------- fake_spectra bee01c8's chords (PR 77)
+def test_absorber_ngrid_follows_fake_spectra():
+    """singleabs.h:absorber_ngrid (bee01c8; the cases of its test.cpp check_absorber_ngrid): max(NGRID, ceil(2 v_high /
+    b)), doubled for the kernels with a sharp edge, capped at NGRID_MAX after doubling."""
+    from skewerjax.core import crossings as cx
+
+    ng = cx.absorber_ngrid
+    assert (cx.NGRID, cx.NGRID_MAX) == (8, 256)
+    # narrow particles take the minimum, doubled for the top hat and the Voronoi kernel
+    assert ng(0.0, 2.0, "cubic") == ng(8.0, 2.0, "cubic") == ng(8.0, 2.0, "quintic") == 8
+    assert ng(4.0, 2.0, "tophat") == ng(4.0, 2.0, "voronoi") == ng(0.0, 2.0, "tophat") == 16
+    # wide ones resolve the thermal width: ceil(2 v_high / b), doubled for the sharp kernels
+    assert ng(80.0, 2.0, "cubic") == ng(80.0, 2.0, "quintic") == 80 and ng(80.0, 2.0, "tophat") == ng(80.0, 2.0, "voronoi") == 160
+    assert ng(80.1, 2.0, "cubic") == 81 and ng(80.1, 2.0, "tophat") == 162
+    # very wide (or cold) ones are capped, to the same maximum for every kernel, after the doubling
+    assert ng(1e4, 1e-10, "cubic") == ng(1e4, 1e-10, "tophat") == ng(200.0, 2.0, "tophat") == 256
+    assert ng(1.0, 0.0, "tophat") == 256 and ng(0.0, 0.0, "tophat") == 16  # b = 0; 0 / 0 is the minimum (C's std::max)
+    np.testing.assert_array_equal(ng(np.array([1.0, 20.0, 300.0]), 2.0, "tophat"), [16, 40, 256])
+    raises(ValueError, "kernel must be", ng, 1.0, 1.0, "sph")
+    # b of the rule: fake_spectra's btherm with the constants of the mode (H I at 1e4 K: 12.85 km/s)
+    b = ab_.chord_b_kms(1e4, 1.00794, "fake_spectra_amu")
+    np.testing.assert_allclose(b, np.sqrt(2 * 1.3806504e-16 * 1e4 / (1.00794 / 1.007276 * 1.67262178e-24)) / 1e5, rtol=1e-12)
+
+
+@pytest.mark.parametrize("kernel", ["tophat", "voronoi"])
+def test_a_trapezoid_chord_deposits_its_full_column(kernel):
+    """bee01c8 (singleabs.h L130-L157): ngrid + 1 points i = 0..ngrid, spacing 2 v_high / ngrid, the two ends at half
+    weight: the weights of a sharp-edged chord (top hat or Voronoi segment, weight 1 inside) sum to its whole length, for
+    any ngrid of the rule; 2aebe44's 7 interior points held 7/8 of it."""
+    from skewerjax.core import crossings as cx
+
+    for v_high in (0.5, 3.0, 40.0, 900.0):  # [km/s], b = 4 km/s: ngrid 16 .. 256
+        n = int(cx.absorber_ngrid(v_high, 4.0, kernel))
+        idx, t, w = cx.trapezoid_points(np.array([n]))
+        assert idx.size == n + 1 and np.isclose(w.sum(), 1.0, rtol=0, atol=1e-15)
+        np.testing.assert_allclose(t, 2.0 * np.arange(n + 1) / n - 1.0, rtol=0, atol=1e-15)
+        np.testing.assert_allclose(w[[0, -1]], 0.5 / n, rtol=1e-15) and np.testing.assert_allclose(w[1:-1], 1.0 / n, rtol=1e-15)
+    # the chords of a sphere on a path: every point at s_c + z_r (2 i / ngrid - 1), the lengths summing to 2 z_r
+    ch = cx.Chords(np.array([0, 1]), np.array([0, 0]), np.array([3.0, 7.0]), np.array([0.4, 0.25]))
+    ngrid = np.array([16, 40])
+    idx, s, ln = ch.points(ngrid=ngrid)
+    np.testing.assert_allclose(np.bincount(idx, ln), 2.0 * ch.z, rtol=1e-14)
+    np.testing.assert_allclose(s[idx == 1], 7.0 + 0.25 * (np.arange(41) / 20.0 - 1.0), rtol=1e-14)
+    i7, _, l7 = ch.points(chord_weight=1 / 8)  # 2aebe44: 7/8 of the column (reproduced by matched_v0)
+    np.testing.assert_allclose(np.bincount(i7, l7), 7 / 8 * 2.0 * ch.z, rtol=1e-14)
+    raises(ValueError, "chord_weight applies", ch.points, 1 / 8, ngrid)
+
+
+def test_trapezoid_deposition_keeps_the_column_of_every_species():
+    """The gather route (``tophat_chord_segments`` with ``ngrid``): one sphere, two species of different thermal widths:
+    each species' points (``SegmentComponents.tag``) at its own ngrid, each holding the whole column 2 z_r."""
+    gas = Cells(
+        np.array([[3.0, 5.0 + 0.3, 5.0]]),
+        np.array([0.5**3]),
+        dict(HI=dict(number_density=np.array([2e-6]), temperature=np.array([1e4]), velocity=np.zeros((1, 3)))),
+        box=10.0,
+    )
+    x = np.linspace(0.0, 10.0, 41)
+    pts = np.stack([x, np.full_like(x, 5.0), np.full_like(x, 5.0)], -1)[None]
+    z_r = np.sqrt(0.5**2 - 0.3**2)
+    seg = tophat_chord_segments(pts, gas.positions, gas.size_cMpc, gas.box, ngrid=lambda ch: [np.array([16]), np.array([40])])
+    assert seg.tag is not None and seg.diagnostics["chord_quadrature"] == "trapezoid"
+    for tag, n in ((0, 16), (1, 40)):
+        mine = seg.mine(tag)
+        assert mine.sum() == n + 1
+        np.testing.assert_allclose(seg.length[mine].sum(), 2.0 * z_r, rtol=1e-12)
+        s = (x[None, :, None] + seg.offset)[mine]
+        np.testing.assert_allclose(np.sort(s), 3.0 + z_r * (2.0 * np.arange(n + 1) / n - 1.0), rtol=1e-12)
+        np.testing.assert_allclose(seg.column_lengths(np.array([2e-6]), tag).sum(), seg.weight * 2e-6 * 2.0 * z_r, rtol=1e-12)
+    raises(
+        ValueError,
+        "chord_weight applies",
+        tophat_chord_segments,
+        pts,
+        gas.positions,
+        gas.size_cMpc,
+        10.0,
+        chord_weight=0.125,
+        ngrid=lambda ch: [np.array([16])],
+    )
+
+
+def test_a_trapezoid_chord_resolves_a_wide_particle():
+    """test.cpp check_wide_absorber (bee01c8): a uniform particle convolved with a Gaussian is a difference of error
+    functions; the trapezoid on absorber_ngrid points reproduces it within 1.25 % of the peak for particles up to 200
+    km/s wide, where 2aebe44's 7 points split a wide particle into a comb of narrow lines."""
+    from scipy.special import erf
+
+    from skewerjax.core import crossings as cx
+
+    bb = 2.4
+    for v_high in 2.0 ** np.arange(0, 8):
+        peak = bb * np.sqrt(np.pi) * erf(v_high / bb)
+        v = np.arange(0.0, v_high + 3 * bb, 0.1 * bb)
+        exact = bb * np.sqrt(np.pi) / 2 * (erf((v_high - v) / bb) + erf((v_high + v) / bb))
+        n = int(cx.absorber_ngrid(v_high, bb, "tophat"))
+        _, t, w = cx.trapezoid_points(np.array([n]))
+        tau = (2 * v_high * w[None, :] * np.exp(-((((v_high * t)[None, :] - v[:, None]) / bb) ** 2))).sum(1)
+        assert np.abs(tau - exact).max() < 0.0125 * peak, v_high
+        k = np.arange(1, 8) / 4.0 - 1.0  # 2aebe44, with the whole column (1/7)
+        old = (2 * v_high / 7 * np.exp(-((((v_high * k)[None, :] - v[:, None]) / bb) ** 2))).sum(1)
+        if v_high >= 32:
+            assert np.abs(old - exact).max() > 0.1 * peak
+
+
+def _chord_setup(species=("HI", "SiIII")):
+    from skewerjax.core import crossings as cx
+
+    gas = toy_gas(n_cells=80, species=species)
+    for sp in species[1:]:  # one gas: the velocity of the cells, shared by every species (as in a snapshot)
+        gas.species[sp]["velocity"] = gas.species[species[0]]["velocity"]
+    paths = cx.paths_from_points(toy_points(4.0), BOX_FS)
+    return gas, paths, cx.straight_chords(paths, np.asarray(gas.positions), np.asarray(gas.size_cMpc))
+
+
+LYA_SI3 = LineBundle(["HI-LyA", "SiIII-1206"], ref_line_id="HI-LyA")
+CHORD_TAU = dict(a_eff=A, b_constants="fake_spectra_amu", hubble_flow="linear", aH_ref=VELFAC)
+
+
+@float64_only
+@pytest.mark.parametrize("quadrature", ["trapezoid", "interior"])
+def test_chord_routes_agree(quadrature):
+    """The chords of each quadrature give one tau on every route: the per-cell kernel generating the points on the
+    device (compact) = the points on the host (``expand_chords``, ``compact=False``) = the windowed engine (which expands
+    them), and the gather route (``cell_pieces``, tagged pieces for the trapezoid) to the float32 rounding of its pieces."""
+    from skewerjax.core.optical_depth import _engine
+
+    gas, paths, ch = _chord_setup()
+    v, _ = grid(400)
+    vv = np.broadcast_to(v, (2, v.size))
+    cw = None if quadrature == "trapezoid" else 1 / 8
+    args = (ch, gas, LYA_SI3, frame(), paths.direction, paths.length, BOX_FS)
+    kw = dict(chord_weight=cw, chord_quadrature=quadrature, **CHORD_TAU)
+    comp, host = ab_.chord_contributions(*args, **kw), ab_.chord_contributions(*args, compact=False, **kw)
+    if quadrature == "trapezoid":
+        assert comp[0].ngrid.min() >= 16 and comp[1].ngrid.max() > comp[0].ngrid.max()  # Si: narrower, more points
+        np.testing.assert_array_equal(comp[0].chord_points(), comp[0].ngrid + 1)
+    else:
+        assert comp[0].ngrid is None and np.all(comp[0].chord_points() == 7)
+    for j in range(2):
+        np.testing.assert_allclose(comp[j].amp.sum(), host[j].amp.sum(), rtol=1e-13)  # the same column
+    P = np.full(1, V_MAX)
+
+    def run(c, tautails, pixel_average):
+        return np.asarray(
+            _engine(c, vv, 1, LYA_SI3, P, "midpoint", "linear", "harris", None, np.float64, None, tautails, pixel_average)[0]
+        )
+
+    for tautails, pa in (([1e-7, 1e-10], True), ([None, None], False)):
+        t_c, t_h = run(comp, tautails, pa), run(host, tautails, pa)
+        np.testing.assert_allclose(t_c, t_h, rtol=1e-10, atol=1e-12 * t_h.max())
+    dep = dict(chord_quadrature="trapezoid") if quadrature == "trapezoid" else dict(chord_weight=cw)
+    pcs = cell_pieces(
+        gas,
+        LYA_SI3,
+        points=toy_points(4.0),
+        frame=frame(),
+        a_data=A,
+        deposition="tophat_chords",
+        b_constants="fake_spectra_amu",
+        **dep,
+    )
+    t_g = np.asarray(
+        compute_optical_depth(
+            pcs,
+            v,
+            LYA_SI3,
+            velocity_period=V_MAX,
+            profile_integration="midpoint",
+            detuning="linear",
+            pixel_average=True,
+            tautail=1e-7,
+            tautail_metals=1e-10,
+            resolution_tolerance=None,
+            dtype="float64",
+            **CHORD_TAU,
+        )
+    )[:, 0]
+    t_c = run(comp, [1e-7, 1e-10], True)[:, 0]
+    np.testing.assert_allclose(t_g, t_c, rtol=0, atol=3e-5 * t_c.max())  # float32 pieces (docs/precision.md)
+    raises(ValueError, "chord_weight applies", ab_.chord_contributions, *args, chord_weight=1 / 8, chord_quadrature="trapezoid")
+    raises(ValueError, "chord_quadrature must be", ab_.chord_contributions, *args, chord_quadrature="gauss")
+
+
+@float64_only
+def test_metal_lines_stop_at_tautail_metals():
+    """bee01c8 (spectra.py L733-L737): the early stop of a metal line (mass > 4.5) is tautail / 1000 = 1e-10, H I keeps
+    1e-7; 2aebe44 used 1e-7 for every line (tautail_metals None)."""
+    from skewerjax.core.optical_depth import line_tautails
+
+    assert line_tautails(LYA_SI3, 1e-7, 1e-10) == [1e-7, 1e-10]
+    assert line_tautails(LYA_SI3, 1e-7) == [1e-7, 1e-7] and line_tautails(LYA_SI3, None) == [None, None]
+    assert line_tautails(LineBundle(["HeII-304"], ref_line_id="HeII-304"), 1e-7, 1e-10) == [1e-7]  # He: 4.0 < 4.5
+    raises(ValueError, "tautail_metals must be", line_tautails, LYA_SI3, None, 1e-10)
+    gas = toy_gas(n_cells=60, species=("HI", "SiIII"), log_n=(-17.0, -13.0))
+    p = cell_pieces(gas, LYA_SI3, points=toy_points(4.0), frame=frame(), a_data=A, deposition="tophat_chords", chord_weight=1 / 8)
+    v, _ = grid(300)
+    kw = dict(velocity_period=V_MAX, resolution_tolerance=None, dtype="float64")
+    new = np.asarray(compute_optical_depth(p, v, LYA_SI3, tautail=1e-7, tautail_metals=1e-10, **kw))
+    old = np.asarray(compute_optical_depth(p, v, LYA_SI3, tautail=1e-7, **kw))
+    all10 = np.asarray(compute_optical_depth(p, v, LYA_SI3, tautail=1e-10, **kw))
+    np.testing.assert_array_equal(new[0], old[0])  # H I: 1e-7
+    np.testing.assert_array_equal(new[1], all10[1])  # Si III: 1e-10
+    assert np.abs(new[1] - old[1]).max() > 0.0  # the smaller threshold keeps more of the weak wings
+
+
 def test_density_per_pixel_is_the_column_over_the_physical_pixel():
     gas = toy_gas()
     _, parts = cell_pieces(gas, LYA_2, points=toy_points(4.0), frame=frame(), a_data=A, deposition="tophat", return_parts=True)
@@ -597,6 +805,9 @@ def test_b_constants():
     ratio = (1.3806504e-16 / 1.67262178e-24) / (phys.kB_erg_per_K * phys.g_to_amu)
     np.testing.assert_allclose(B2_RATIOS["fake_spectra"], ratio, rtol=1e-15)
     assert 0.9927 < ratio < 0.9929
+    # bee01c8 (line_data.py): the masses A / 1.007276 in units of m_p, i.e. A m_u to 5e-7 (2aebe44's m_p: matched_v0)
+    np.testing.assert_allclose(B2_RATIOS["fake_spectra_amu"], ratio * 1.007276, rtol=1e-15)
+    assert abs(B2_RATIOS["fake_spectra_amu"] - 1.0) < 1e-6
     gas, (v, _) = toy_gas(), grid(200)
     p = cell_pieces(gas, LYA_2, points=toy_points(4.0), frame=frame(), a_data=A)
     import dataclasses

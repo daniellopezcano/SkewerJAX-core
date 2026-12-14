@@ -84,8 +84,11 @@ class LineContributions:
     (>= 0; 0 for a point), ``amp`` = C f n l a^-2 [GHz] (tau = amp x profile [ns]), ``sigma``, ``gamma`` [GHz] (Gaussian
     and Lorentzian widths), ``group`` (optional) the cell of every piece (the per-cell schemes), ``tilt`` (optional) the
     gradient of the amplitude along the piece, d ln(amp) / d v_c [s/km] (the a(s)^-2 of the comoving density; None: 0),
-    ``spacing`` (optional; fake_spectra's chords) every contribution is the 7 points of a chord, at vc + (k - 4) spacing
-    [km/s], k = 1..7, each with amp / 7 (the per-cell schemes generate them on the device)."""
+    ``spacing`` (optional; fake_spectra's chords) every contribution is the points of a chord, ``spacing`` [km/s] apart
+    in line centre, which the per-cell schemes generate on the device (``expand_chords`` on the host): ``ngrid`` None,
+    fake_spectra 2aebe44's 7 interior points at vc + (k - 4) spacing, k = 1..7, each with amp / 7; ``ngrid`` (n,) int,
+    bee01c8's ngrid + 1 points at vc + (i - ngrid / 2) spacing, i = 0..ngrid, each with amp / ngrid (half at the two
+    ends: the trapezoid, ``core.crossings.trapezoid_points``)."""
 
     row: np.ndarray
     vc: np.ndarray
@@ -96,6 +99,7 @@ class LineContributions:
     group: np.ndarray | None = None
     tilt: np.ndarray | None = None
     spacing: np.ndarray | None = None
+    ngrid: np.ndarray | None = None
 
     def __len__(self) -> int:
         return int(np.size(self.row))
@@ -112,6 +116,7 @@ class LineContributions:
             f(self.group),
             f(self.tilt),
             f(self.spacing),
+            f(self.ngrid),
         )
 
     @staticmethod
@@ -121,10 +126,47 @@ class LineContributions:
         def cat(k):
             if all(getattr(p, k) is None for p in parts):
                 return None
+            if k in ("spacing", "ngrid") and any(getattr(p, k) is None for p in parts):
+                raise ValueError(f"cannot concatenate chord contributions with others: some parts have no {k}.")
             fill = lambda p: getattr(p, k) if getattr(p, k) is not None else np.zeros(len(p), np.int64 if k == "group" else float)
             return np.concatenate([fill(p) for p in parts])
 
-        return LineContributions(*(cat(k) for k in ("row", "vc", "width", "amp", "sigma", "gamma", "group", "tilt", "spacing")))
+        keys = ("row", "vc", "width", "amp", "sigma", "gamma", "group", "tilt", "spacing", "ngrid")
+        return LineContributions(*(cat(k) for k in keys))
+
+    def chord_points(self) -> np.ndarray:
+        """(n,) the points of every chord (``spacing``): 7 (2aebe44) or ngrid + 1 (bee01c8); 1 for other pieces."""
+        if self.spacing is None:
+            return np.ones(len(self), np.int64)
+        return np.full(len(self), 7, np.int64) if self.ngrid is None else np.asarray(self.ngrid, np.int64) + 1
+
+    def expand_chords(self) -> LineContributions:
+        """The chords (``spacing``) as their points, one point contribution each (the sum the per-cell kernel generates
+        on the device; ``windowed_line_tau`` takes chords this way); other contributions are returned as they are."""
+        if self.spacing is None:
+            return self
+        sp = np.asarray(self.spacing, dtype=np.float64)
+        if self.ngrid is None:
+            idx = np.repeat(np.arange(len(self)), 7)
+            k = np.tile(np.arange(-3.0, 4.0), len(self))
+            w = np.full(idx.size, 1.0 / 7.0)
+        else:
+            from skewerjax.core.crossings import trapezoid_points
+
+            n = np.asarray(self.ngrid, np.int64)
+            idx, t, w = trapezoid_points(n)
+            k = 0.5 * t * n[idx]
+        f = lambda x: None if x is None else np.asarray(x)[idx]
+        return LineContributions(
+            f(self.row),
+            np.asarray(self.vc, dtype=np.float64)[idx] + k * sp[idx],
+            np.zeros(idx.size),
+            np.asarray(self.amp, dtype=np.float64)[idx] * w,
+            f(self.sigma),
+            f(self.gamma),
+            f(self.group),
+            None,
+        )
 
 
 def line_widths(T, turbulence, collisional, lambda0_A: float, A21_GHz: float, mass_amu: float):
@@ -250,7 +292,8 @@ def _window_kernel(out, F, I, dv, kappa, D_x, *, D, kind, order, detuning, mode,
         d, half0, amp, sigma, a, tilt, centre, P, m, dv, kappa, D_x,
         D=D, kind=kind, order=order, detuning=detuning, mode=mode, n_v=n_v, ring=ring,
     )  # fmt: skip
-    return out.at[(row[:, None] * n_v + pix).ravel()].add(tau.ravel())
+    # the cast explicit: with x64 on and the float32 policy, JAX warns that it will refuse the implicit one
+    return out.at[(row[:, None] * n_v + pix).ravel()].add(tau.ravel().astype(out.dtype))
 
 
 @partial(jax.jit, static_argnames=("D", "kind", "order", "detuning", "mode", "n_v", "ring", "has_P"))
@@ -587,6 +630,7 @@ def window_plan(
     v0, dv, n_v = _grid(v)
     kappa = 1e4 / float(lambda0_A)  # GHz per km/s
     exact_all = str(voigt).lower() == "exojax"
+    c = c.expand_chords()  # fake_spectra's chords: their points (the per-cell schemes generate them on the device)
     width = np.asarray(c.width, dtype=np.float64) if profile == "integrated" else np.zeros(len(c))
     tilt = np.zeros(len(c)) if c.tilt is None else np.asarray(c.tilt, dtype=np.float64)
     c = LineContributions(c.row, c.vc, width, c.amp, c.sigma, c.gamma, c.group, tilt)
@@ -925,7 +969,20 @@ def _cell_values(delta, pk, kappa, order, detuning, integrate):
 
 @partial(
     jax.jit,
-    static_argnames=("order", "detuning", "n_v", "w_back", "w_fwd", "half", "periodic", "walk", "integrate", "jc", "chord"),
+    static_argnames=(
+        "order",
+        "detuning",
+        "n_v",
+        "w_back",
+        "w_fwd",
+        "half",
+        "periodic",
+        "walk",
+        "integrate",
+        "jc",
+        "chord",
+        "trapezoid",
+    ),
     donate_argnums=(0,),
 )
 def _cell_kernel(
@@ -946,7 +1003,8 @@ def _cell_kernel(
     walk,
     integrate,
     jc=0,
-    chord=False,
+    chord=0,
+    trapezoid=False,
 ):
     """One chunk of C cells of K pieces each: ``pk`` (C, K, 6) the pieces (d [km/s]: the line centre relative to the
     velocity of the cell's centre pixel; amp, sigma, gamma [GHz]; half0; tilt), ``ik`` (C, 2) the centre pixel and the
@@ -963,11 +1021,29 @@ def _cell_kernel(
     P = Fp[:, K6] if periodic else None
     mom = Fp[:, K6 + 1 :]
     dv, kappa, tautail = consts[0], consts[1], consts[2]
-    if chord:  # (C, 1, 6) chords: their 7 points (d + (k - 4) spacing, amp / 7), spacing in the half0 slot
+    if chord and not trapezoid:  # (C, 1, 6) chords of 2aebe44: their 7 points (d + (k - 4) spacing, amp / 7), spacing in
+        # the half0 slot
         k = (jnp.arange(7, dtype=pk.dtype) - 3.0)[None, :]
         base = pk[:, 0, :]
         pk = jnp.broadcast_to(base[:, None, :], (base.shape[0], 7, 6))
         pk = pk.at[:, :, 0].set(base[:, 0:1] + k * base[:, 4:5]).at[:, :, 1].set(base[:, 1:2] / 7.0).at[:, :, 4].set(0.0)
+    elif chord:  # (C, 1, 6) chords of bee01c8: ngrid (the tilt slot) + 1 points d + (i - ngrid / 2) spacing, i = 0..ngrid,
+        # of amp / ngrid (half at the two ends: the trapezoid), in ``chord`` >= ngrid + 1 slots (the rest zero)
+        i = jnp.arange(chord, dtype=pk.dtype)[None, :]
+        base = pk[:, 0, :]
+        n = base[:, 5:6]
+        w = jnp.where(i <= n, jnp.where((i == 0) | (i == n), 0.5, 1.0), 0.0) / jnp.maximum(n, 1.0)
+        pk = jnp.broadcast_to(base[:, None, :], (base.shape[0], chord, 6))
+        pk = (
+            pk.at[:, :, 0]
+            .set(base[:, 0:1] + (i - 0.5 * n) * base[:, 4:5])
+            .at[:, :, 1]
+            .set(base[:, 1:2] * w)
+            .at[:, :, 4]
+            .set(0.0)
+            .at[:, :, 5]
+            .set(0.0)
+        )
     centre, row = ik[:, 0], ik[:, 1]
     n_cells = centre.shape[0]
     offs = jnp.arange(-w_back, w_fwd)
@@ -1073,6 +1149,7 @@ def per_cell_line_tau(
         return (z, dict(levels=levels)) if return_info else z
     c = c.take(live)
     chord = c.spacing is not None
+    trapezoid = chord and c.ngrid is not None  # bee01c8's chords (else 2aebe44's 7 points)
     integrate = profile == "integrated" and bool(np.any(c.width > 0)) and not chord
     width = c.width if integrate else np.zeros(len(c))
     tilt = np.zeros(len(c)) if c.tilt is None else c.tilt
@@ -1106,6 +1183,11 @@ def per_cell_line_tau(
         ref = vc[first][owner]
         vc = ref + np.mod(vc - ref + 0.5 * Pp, Pp) - 0.5 * Pp
     amp_p = c.amp[order]
+    if chord:  # the half extent of a chord's points about its centre, and their weighted mean square offset
+        sp_o = np.abs(np.asarray(c.spacing, dtype=np.float64)[order])
+        n_o = np.asarray(c.ngrid, dtype=np.float64)[order] if trapezoid else None
+        chord_half = 0.5 * n_o * sp_o if trapezoid else 3.0 * sp_o
+        chord_m2 = (n_o**2 + 2.0) / 12.0 * sp_o**2 if trapezoid else 4.0 * sp_o**2  # 2aebe44: <(k - 4)^2> = 4
     col = np.abs(amp_p)
     wcol = np.bincount(owner, col, first.size)
     vc_cell = np.bincount(owner, vc * col, first.size) / np.maximum(wcol, 1e-300)
@@ -1123,7 +1205,7 @@ def per_cell_line_tau(
         u_wing = tau0 * a_f / (np.sqrt(np.pi) * tautail)
         spread = np.maximum.reduceat(np.abs(vc - vc_cell[owner]) + 0.5 * width[order], first)
         if chord:
-            spread = spread + 3.0 * np.abs(np.asarray(c.spacing, dtype=np.float64)[order])
+            spread = spread + chord_half
         est = _window_estimate(tau0, u_wing, spread, b_f, dv, tautail)
         level = np.minimum(np.searchsorted(levels, est), levels.size - 1)
     else:
@@ -1132,16 +1214,17 @@ def per_cell_line_tau(
     half_or_spacing = (
         np.asarray(c.spacing, dtype=np.float64)[order] if chord else kappa * width[order] / (2.0 * np.sqrt(2.0) * sig_p)
     )
-    pk_all = np.stack([vc - v_centre[owner], amp_p, sig_p, gam_p, half_or_spacing, tilt[order]], axis=-1)
+    slot5 = n_o if trapezoid else tilt[order]  # bee01c8's chords: their ngrid in the tilt slot
+    pk_all = np.stack([vc - v_centre[owner], amp_p, sig_p, gam_p, half_or_spacing, slot5], axis=-1)
     d0 = vc - v0  # relative to the first pixel (no walk: the whole grid from pixel 0)
     # the core of every cell, where its pieces are evaluated one by one: CORE_U Doppler widths beyond its extreme line
     # centres; beyond, its Lorentz wing from its moments about the centre pixel (``_cell_kernel``)
     t_p = pk_all[:, 0]
     w_p = amp_p * gam_p / (np.pi * kappa * kappa)
     b_p = np.sqrt(2.0) * sig_p / kappa
-    spread_c = np.maximum.reduceat(np.abs(t_p) + 0.5 * width[order] + (3.0 * np.abs(pk_all[:, 4]) if chord else 0.0), first)
+    spread_c = np.maximum.reduceat(np.abs(t_p) + 0.5 * width[order] + (chord_half if chord else 0.0), first)
     jc_need = np.ceil((CORE_U * np.maximum.reduceat(b_p, first) + spread_c) / dv).astype(np.int64) + 2
-    t2 = t_p**2 + width[order] ** 2 / 12.0 + (4.0 * pk_all[:, 4] ** 2 if chord else 0.0)  # chords: <(k - 4)^2> = 4 spacings^2
+    t2 = t_p**2 + width[order] ** 2 / 12.0 + (chord_m2 if chord else 0.0)
     mom_all = np.stack(
         [
             np.bincount(owner, w_p, first.size),
@@ -1155,9 +1238,15 @@ def per_cell_line_tau(
     if integrate or str(voigt).lower() == "exojax" or detuning not in ("exact", "linear"):
         jc_level[:] = len(CORE_LEVELS)
     K_of = (1 << np.ceil(np.log2(np.maximum(sizes, 1))).astype(np.int64)).astype(np.int64)
-    K_of = np.where(sizes == 7, 7, K_of)  # fake_spectra's chords: 7 points each, unpadded
+    K_of = np.where(sizes == 7, 7, K_of)  # fake_spectra 2aebe44's chords as pieces: 7 points each, unpadded
+    G_of = np.zeros(first.size, np.int64)  # the points the kernel generates per cell (chords only)
     if chord:
-        K_of = np.ones(first.size, np.int64)  # one row of (centre, spacing): the kernel generates the 7 points
+        K_of = np.ones(first.size, np.int64)  # one row of (centre, spacing): the kernel generates the points
+        if trapezoid:  # ngrid + 1 points in 2^k + 1 slots (ngrid >= 8, mostly 16: 17 slots)
+            n_c = np.asarray(c.ngrid, np.int64)[order][first]
+            G_of = (1 << np.ceil(np.log2(np.maximum(n_c, 1))).astype(np.int64)) + 1
+        else:
+            G_of[:] = 7
     if str(voigt).lower() == "exojax":
         vorder = np.zeros(first.size, np.int64)
     else:
@@ -1168,9 +1257,9 @@ def per_cell_line_tau(
     evals = [0]  # the profile evaluations of the kernels (every window tried, every point)
     for n_points in np.unique(pts):
         off, wts = pixel_rule(int(n_points), dv)
-        for K in np.unique(K_of):
+        for K, G in np.unique(np.stack([K_of, G_of], axis=1), axis=0):
             for od in np.unique(vorder):
-                todo = np.flatnonzero((pts == n_points) & (K_of == K) & (vorder == od))
+                todo = np.flatnonzero((pts == n_points) & (K_of == K) & (G_of == G) & (vorder == od))
                 lev = level[todo].copy()
                 while todo.size:
                     nxt_lev = lev.copy()
@@ -1186,7 +1275,7 @@ def per_cell_line_tau(
                             jc = 0 if J >= len(CORE_LEVELS) or CORE_LEVELS[J] >= wb else int(CORE_LEVELS[J])
                             sub = jl == J
                             core_used[cells_L[sub]] = jc
-                            Kw = 7 if chord else int(K)
+                            Kw = int(G) if chord else int(K)
                             evals[0] += int(sub.sum()) * (
                                 (2 * jc * int(off.size) * Kw + wb + wf) if jc else (wb + wf) * int(off.size) * Kw
                             )
@@ -1220,7 +1309,8 @@ def per_cell_line_tau(
                                 walk=walk,
                                 integrate=integrate,
                                 jc=jc,
-                                chord=chord,
+                                chord=int(G),
+                                trapezoid=trapezoid,
                             )
                         nxt_lev[np.flatnonzero(sel)[flags]] = L + 1
                         nxt_lev[np.flatnonzero(sel)[~flags]] = -2
@@ -1239,7 +1329,7 @@ def per_cell_line_tau(
     wl = np.where(level_end >= 0, np.minimum(levels[np.maximum(level_end, 0)], half), n_v)
     walk = None
     if tautail is not None:  # fake_spectra's walk, estimated from each cell's profile: 2 x the window estimate, every point
-        walk = int(np.sum(np.minimum(2 * est, n_v) * pts * np.where(chord, 7, sizes)))
+        walk = int(np.sum(np.minimum(2 * est, n_v) * pts * (c.chord_points()[order][first] if chord else sizes)))
     info = dict(
         row=row,
         centre=centre,
@@ -1287,14 +1377,15 @@ def _run_cells(
     walk,
     integrate,
     jc=0,
-    chord=False,
+    chord=0,
+    trapezoid=False,
 ):
     """The cells ``cells_L`` (K pieces at most, one Voigt order) at one window, in chunks of C cells (padded; one
     compilation per window, K, C and order), sorted by skewer within each chunk, dealt in turn to the devices; returns
     the flags of the walks that reached the window's edge."""
     width = w_back + w_fwd
     host = isinstance(outs[0], np.ndarray)
-    Kw = 7 if chord else K
+    Kw = chord if chord else K  # chord: the points the kernel generates per cell (0: none)
     work = (2 * jc * int(off.size) * Kw + width) if jc else width * int(off.size) * Kw
     C = _pow2(max(EVALUATIONS_PER_CALL // work, 1))
     flags = np.zeros(cells_L.size, bool)
@@ -1362,6 +1453,7 @@ def _run_cells(
             integrate=integrate,
             jc=jc,
             chord=chord,
+            trapezoid=trapezoid,
         )
         if host:
             pending.append((f, part, m, res, row[g].astype(np.int64), cen.astype(np.int64)))

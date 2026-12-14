@@ -793,6 +793,7 @@ def tiles_optical_depth(
     *,
     pieces: str = "crossings",
     chord_weight: float | None = None,
+    chord_quadrature: str = "interior",
     profile="integrated",
     detuning="exact",
     voigt="harris",
@@ -803,6 +804,7 @@ def tiles_optical_depth(
     aH_ref=None,
     velocity_period=None,
     tautail=None,
+    tautail_metals=None,
     pixel_average=False,
     line_frame: str = "own",
     resolution_tolerance: float | None = None,
@@ -818,8 +820,10 @@ def tiles_optical_depth(
     compute tile k.
 
     config : the physics configuration of the store to use; pieces : "crossings" (the Voronoi cell crossings, the
-    default) or "chords" (fake_spectra's top-hat chords, ``core.crossings.straight_chords``, with ``chord_weight``);
-    the tau options as ``core.compute_optical_depth`` (``tautail`` / ``pixel_average``: the per-cell schemes;
+    default) or "chords" (fake_spectra's top-hat chords, ``core.crossings.straight_chords``, with ``chord_quadrature``:
+    "interior", fake_spectra 2aebe44's 7 points of weight ``chord_weight``, or "trapezoid", bee01c8's,
+    ``core.absorbers.chord_contributions``); the tau options as ``core.compute_optical_depth`` (``tautail`` /
+    ``tautail_metals`` / ``pixel_average``: the per-cell schemes;
     ``line_frame`` "own" (default: every line on its own line-centred axis ``v``) or "reference" (every line on the
     reference line's axis, at v + delta_v_j); ``resolution_tolerance``: None (default, nothing computed) or the
     tolerance of ``compute_optical_depth``'s resolution report, computed per tile on the host threads that prepare it
@@ -841,7 +845,7 @@ def tiles_optical_depth(
     prep_thread (the host thread that prepared the tile), tau_start, tau_end {engine: s})."""
     from skewerjax.config import real_dtype
     from skewerjax.core.absorbers import chord_contributions, crossing_contributions
-    from skewerjax.core.optical_depth import _contribution_resolution, _engine
+    from skewerjax.core.optical_depth import _contribution_resolution, _engine, line_tautails
 
     if line_frame not in ("own", "reference"):
         raise ValueError(f"line_frame must be 'own' or 'reference', got {line_frame!r}.")
@@ -865,6 +869,7 @@ def tiles_optical_depth(
         vv = v[None, :] + np.asarray(line_bundle.delta_v, dtype=np.float64)[:, None]
     if velocity_period is True:
         raise ValueError("velocity_period=True: give the period [km/s] (the skewers' span) to the streaming route.")
+    tautails = line_tautails(line_bundle, tautail, tautail_metals)
     P = None if velocity_period in (None, False) else float(velocity_period)
 
     t_origin = time.perf_counter()
@@ -890,7 +895,16 @@ def tiles_optical_depth(
         kw = dict(a_eff=a_eff, b_constants=b_constants, hubble_flow=hubble_flow, aH_ref=aH_ref)
         if pieces == "chords":
             contr = chord_contributions(
-                geo, cells, line_bundle, fr, sub.direction, sub.length, sub.box, chord_weight=chord_weight, **kw
+                geo,
+                cells,
+                line_bundle,
+                fr,
+                sub.direction,
+                sub.length,
+                sub.box,
+                chord_weight=chord_weight,
+                chord_quadrature=chord_quadrature,
+                **kw,
             )
         else:
             contr = crossing_contributions(geo, cells, line_bundle, fr, sub.direction, **kw)
@@ -959,7 +973,7 @@ def tiles_optical_depth(
                 wing_tolerance,
                 dt,
                 [d for d in devs if d is not None] or None,
-                tautail,
+                tautails,
                 pixel_average,
             )
             taus[name][:, rows_of(sk)] = np.asarray(tau, dtype=dt)

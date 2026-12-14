@@ -87,11 +87,15 @@ def gas_to_cells(
 
     The gas physics (``gas_physics.ion_properties``; the default is SkewerJAX's choice, the alternative fake_spectra's):
 
-    mass_unit : "amu" (n_X = rho X / (A m_u)) or "proton" (A m_p, ``absorption.h`` L4 labels PROTONMASS "1 a.m.u").
+    mass_unit : "amu" (n_X = rho X / (A m_u); fake_spectra bee01c8's, ``line_data.py`` A / 1.007276 m_p) or "proton"
+        (A m_p, fake_spectra 2aebe44's: ``absorption.h`` L4 labels PROTONMASS "1 a.m.u"; fixed in bee01c8, reproduced by
+        matched_v0).
     T_constants : "codata" or "fake_spectra" (the m_p and k_B of ``unitsystem.py`` L21, L23) in T.
-    x_HI_model : "stored_sf" (the stored fraction, star-forming cells recomputed) or "fake_sf" (``sf_neutral=True``,
-        ``gas_properties.py:get_reproc_HI`` L116-L146: Rahmati+13 at 1e4 K above its density threshold in rho / m_p), or
-        "stored", "rahmati_all" (``gas_physics.neutral_fraction``). H I only.
+    x_HI_model : "stored_sf" (the stored fraction, star-forming cells recomputed), "fake_sf_nH" (fake_spectra bee01c8's
+        ``sf_neutral=True``, ``gas_properties.py:get_reproc_HI`` L118-L149: Rahmati+13 at 1e4 K above its density
+        threshold in rho / m_p, at the hydrogen density 0.76 rho / m_p), "fake_sf" (2aebe44's: the fit at rho / m_p;
+        fixed in bee01c8, reproduced by matched_v0), or "stored", "rahmati_all" (``gas_physics.neutral_fraction``).
+        H I only.
     cloudy_density : "hydrogen" (hden = n_H) or "fake_spectra" (hden = 0.774132 rho / m_p, ``spectra.py`` L691-L698,
         ``cloudy_tables/convert_cloudy.py`` L183). Metals only.
     cloudy_interpolation : "linear" (bilinear in log f) or "cubic" (the spline of ``convert_cloudy.py:CloudyTable.ion``).

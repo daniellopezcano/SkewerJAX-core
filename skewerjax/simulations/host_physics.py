@@ -10,8 +10,8 @@ the disk: on TNG50-4 (warm page cache, 128^2 skewers) it takes 11.2 s on 1 threa
 16 or 32 (``docs/performance.md``, section 5). Every formula is the one of ``gas_physics``, in float64; the results
 agree with ``gas_to_cells`` to rounding (``tests/test_simulations.py``).
 
-Supported: every option of ``gas_to_cells`` for H I and the metal ions, x_HI_model "stored", "stored_sf" and "fake_sf";
-anything else (``GAS_SPECIES``, "rahmati_all") returns None and the caller takes ``gas_to_cells``.
+Supported: every option of ``gas_to_cells`` for H I and the metal ions, x_HI_model "stored", "stored_sf", "fake_sf_nH"
+(fake_spectra bee01c8) and "fake_sf" (2aebe44); anything else (``GAS_SPECIES``, "rahmati_all") returns None and the caller takes ``gas_to_cells``.
 """
 
 from __future__ import annotations
@@ -64,9 +64,10 @@ def _kernels():
         return rho, nH, T
 
     @numba.njit(nogil=True)
-    def hi_density(rho, nH, xst, sfr, mode, mp_fs, thr, gamma, gray, f_bar, a3):
+    def hi_density(rho, nH, xst, sfr, mode, mp_fs, thr, gamma, gray, f_bar, a3, fit):
         """n_HI a^3 (float32): the stored fraction, recomputed (Rahmati+13 at 1e4 K) in star-forming cells (mode 1) or
-        above fake_spectra's density threshold (mode 2, n = rho / m_p) (``neutral_fraction``)."""
+        above fake_spectra's density threshold rho / m_p > thr / 0.76 (mode 2), there at n = ``fit`` x rho / m_p
+        (``gas_physics.FAKE_SF_FIT_DENSITY``: 0.76 bee01c8, 1 2aebe44) (``neutral_fraction``)."""
         n = rho.size
         out = np.empty(n, np.float32)
         for i in range(n):
@@ -76,7 +77,7 @@ def _kernels():
             elif mode == 2:
                 r = rho[i] / mp_fs
                 if r > thr / 0.76:
-                    x = rahmati(r, 1e4, gamma, gray, f_bar)
+                    x = rahmati(fit * r, 1e4, gamma, gray, f_bar)
             out[i] = nH[i] * x * a3
         return out
 
@@ -114,7 +115,7 @@ def supported(species, x_HI_model: str = "stored_sf", **_) -> bool:
     """Whether ``species_fields`` covers these species and options."""
     from skewerjax.simulations.snapshot_cells import GAS_SPECIES
 
-    return x_HI_model in ("stored", "stored_sf", "fake_sf") and GAS_SPECIES not in list(species)
+    return x_HI_model in ("stored", "stored_sf", *gp.FAKE_SF_FIT_DENSITY) and GAS_SPECIES not in list(species)
 
 
 def species_fields(
@@ -164,7 +165,7 @@ def species_fields(
     for sp in species:
         ion = sp if isinstance(sp, gp.Ion) else gp.ion_from_species(sp)
         if ion.is_HI:
-            mode = {"stored": 0, "stored_sf": 1, "fake_sf": 2}[x_HI_model]
+            mode = 2 if x_HI_model in gp.FAKE_SF_FIT_DENSITY else {"stored": 0, "stored_sf": 1}[x_HI_model]
             gamma = (
                 gp.treecool_rates(z, gp.default_treecool_path())["Gamma_HI"]
                 if mode == 1
@@ -186,6 +187,7 @@ def species_fields(
                 gray,
                 0.17,
                 a3,
+                gp.FAKE_SF_FIT_DENSITY.get(x_HI_model, 1.0),
             )
         else:
             if cloudy is None:

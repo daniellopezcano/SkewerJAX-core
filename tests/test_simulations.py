@@ -36,11 +36,13 @@ from skewerjax.simulations import (
     PowerLawGRF,
     SimulationSkewers,
     ToyBoxes,
+    camera_basis,
     gas_to_cells,
     grf_cells,
     interpolate_periodic,
     ion_from_species,
     ion_properties,
+    projected_column,
     select_cells_in_region,
     select_cells_near_paths,
     snapshot_cells,
@@ -450,7 +452,7 @@ def test_hydrogen_neutral_fraction():
     np.testing.assert_allclose(x_def[sf], x_cold[sf], rtol=1e-12)  # star-forming: the cold phase, at 1e4 K
     np.testing.assert_array_equal(np.asarray(ion_properties(c, HI, x_HI_model="stored")["ion_fraction"]), c.fields["x_HI_stored"])
     assert abs(gp.fake_spectra_sf_threshold() - 0.1199) < 5e-4  # fake_spectra's threshold for TNG50 [cm^-3]
-    for model in ("fake_sf", "rahmati_all"):
+    for model in ("fake_sf_nH", "fake_sf", "rahmati_all"):
         assert np.all(np.isfinite(np.asarray(ion_properties(c, HI, x_HI_model=model)["ion_fraction"])))
     with pytest.raises(ValueError):
         ion_properties(c, HI, x_HI_model="equilibrium")
@@ -515,12 +517,24 @@ def test_gas_to_cells_options_are_fake_spectras_rules():
     ratio = (1.67262178e-24 / 1.38066e-16) / (phys.mp / phys.kB_erg_per_K)
     hot = np.asarray(base.species["HI"]["temperature"]) > 1.0
     np.testing.assert_allclose(T[hot] / np.asarray(base.species["HI"]["temperature"])[hot], ratio, rtol=1e-12)
-    # sf_neutral (gas_properties.py L116-L146): only the cells above its threshold in rho / m_p change, to x_cold
+    # sf_neutral (gas_properties.py L118-L149): only the cells above its threshold in rho / m_p change, to x_cold at
+    # 1e4 K, evaluated at the hydrogen density 0.76 rho / m_p (bee01c8, "fake_sf_nH") or at rho / m_p (2aebe44, "fake_sf":
+    # fixed in bee01c8, reproduced by matched_v0); the threshold is the same
     x = gas_to_cells(c, "HI", x_HI_model="fake_sf")
+    x_nH = gas_to_cells(c, "HI", x_HI_model="fake_sf_nH")
     rho_mp = np.asarray(c.fields["rho"]) / 1.67262178e-24
     high = rho_mp > gp.fake_spectra_sf_threshold() / 0.76
     stored = gas_to_cells(c, "HI", x_HI_model="stored")
     np.testing.assert_array_equal(n(x)[~high], n(stored)[~high])
+    np.testing.assert_array_equal(n(x_nH)[~high], n(stored)[~high])
+    assert high.sum() > 0
+    z = 1 / A - 1
+    n_H = np.asarray(ion_properties(c, HI)["n_H"])[high]
+    for xx, dens in ((x_nH, 0.76 * rho_mp[high]), (x, rho_mp[high])):
+        np.testing.assert_allclose(
+            n(xx)[high] / (n_H * A**3), np.asarray(gp.rahmati_neutral_fraction(dens, np.full(dens.size, 1e4), z)), rtol=1e-12
+        )
+    assert np.all(n(x_nH)[high] < n(x)[high])  # the lower density: less shielded
     # hden = 0.774132 rho / m_p (convert_cloudy.py L183), the spline of CloudyTable.ion
     table = CloudyIonTable(1.0 / A - 1.0)
     P = ion_properties(c, si)
@@ -533,6 +547,89 @@ def test_gas_to_cells_options_are_fake_spectras_rules():
     np.testing.assert_allclose(
         n(gas_to_cells(c, si, cloudy_interpolation="cubic"), "SiIII") / (np.asarray(P["n_elem"]) * A**3), f_cub, rtol=1e-12
     )
+
+
+def _uniform_gas(n=8, L=10.0, rho=4e-29, a=0.25):
+    """A uniform toy field: n^3 cubes filling a periodic box of side L [cMpc], one density rho [g cm^-3], T ~ 1.5e4 K,
+    no star formation, at rest (below fake_spectra's self-shielding threshold: the stored x_HI everywhere)."""
+    g = (np.arange(n) + 0.5) * L / n
+    pos = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3)
+    m = pos.shape[0]
+    metals = np.zeros((m, 9))
+    metals[:, 0], metals[:, 1] = 0.76, 0.24
+    f = dict(
+        rho=np.full(m, rho),
+        u=np.full(m, 3e12),
+        n_e=np.full(m, 1.16),
+        x_HI_stored=np.full(m, 1e-5),
+        metals=metals,
+        sfr=np.zeros(m),
+        velocity=np.zeros((m, 3)),
+    )
+    return GasCells(pos, np.full(m, (L / n) ** 3), f, box=L, a=a, ids=np.arange(m))
+
+
+@pytest.mark.parametrize("x0", [(0.3, 0.7), (2.5, 2.5), (6.1, 3.4)])
+def test_matched_and_matched_v0_on_a_uniform_field(x0):
+    """fake_spectra's PR 77 on a uniform toy field: the Lya column of the matched mode (bee01c8: the whole chord, masses
+    A m_u) is 8/7 x m_p / m_u that of matched_v0 (2aebe44: 7/8 of every chord, masses A m_p), on any skewer; the tau
+    integral (the per-cell schemes of each mode) follows."""
+    from types import SimpleNamespace
+
+    from skewerjax.core.absorbers import SnapshotFrame, chord_contributions
+    from skewerjax.core.optical_depth import _engine, line_tautails
+
+    gas, L, aH = _uniform_gas(), 10.0, 80.0
+    lya = LineBundle(["HI-LyA"], ref_line_id="HI-LyA")
+    H = SimpleNamespace(a=A, velfac_kms_per_cMpc=aH)
+    x = np.linspace(0.0, L, 3)
+    pts = np.stack([np.full_like(x, x0[0]), x, np.full_like(x, x0[1])], -1)[None]
+    paths = cx.paths_from_points(pts, L)
+    ch = cx.straight_chords(paths, np.asarray(gas.positions), np.asarray(gas.size_cMpc))
+    frame = SnapshotFrame(A, aH, path_length=np.array([L]))
+    nb, dv = 400, L * aH / 400
+    v = (np.arange(nb) + 0.5) * dv
+    col, tint, n_com = {}, {}, {}
+    for mode in ("matched", "matched_v0"):
+        cells = gas_to_cells(gas, "HI", **S.mode_cells(mode))
+        n_com[mode] = float(np.asarray(cells.species["HI"]["number_density"])[0])
+        t = S.mode_options(mode, nb, dv, H)["tau"]
+        contr = chord_contributions(
+            ch,
+            cells,
+            lya,
+            frame,
+            paths.direction,
+            paths.length,
+            L,
+            chord_weight=t["chord_weight"],
+            chord_quadrature=t["chord_quadrature"],
+            a_eff=t["a_eff"],
+            b_constants=t["b_constants"],
+            hubble_flow=t["hubble_flow"],
+            aH_ref=t["aH_ref"],
+        )
+        col[mode] = contr[0].amp.sum() / (phys.cross_section_prefactor * float(np.asarray(lya.f_osc)[0]))  # [cm^-2]
+        tau, _ = _engine(
+            contr,
+            v[None],
+            1,
+            lya,
+            np.full(1, t["velocity_period"]),
+            t["profile"],
+            t["detuning"],
+            t["voigt"],
+            None,
+            np.float64,
+            None,
+            line_tautails(lya, t["tautail"], t["tautail_metals"]),
+            t["pixel_average"],
+        )
+        tint[mode] = float(np.asarray(tau, dtype=np.float64).sum() * dv)
+    expected = 8.0 / 7.0 * phys.mp / gp.M_U_G  # 1.1511731
+    np.testing.assert_allclose(n_com["matched"] / n_com["matched_v0"], phys.mp / gp.M_U_G, rtol=1e-12)
+    np.testing.assert_allclose(col["matched"] / col["matched_v0"], expected, rtol=1e-12)
+    np.testing.assert_allclose(tint["matched"] / tint["matched_v0"], expected, rtol=tol(1e-6, 1e-4))
 
 
 def test_gas_cells_and_gas_to_cells():
@@ -567,6 +664,13 @@ OPTIONS = [
         mass_unit="proton",
         T_constants="fake_spectra",
         x_HI_model="fake_sf",
+        cloudy_density="fake_spectra",
+        cloudy_interpolation="cubic",
+    ),
+    dict(
+        mass_unit="amu",
+        T_constants="fake_spectra",
+        x_HI_model="fake_sf_nH",
         cloudy_density="fake_spectra",
         cloudy_interpolation="cubic",
     ),
@@ -653,6 +757,24 @@ def test_voronoi_slice_is_the_nearest_cell():
         assert np.array_equal(out["n"], want), axis
     with pytest.raises(ValueError, match="normal_axis"):
         voronoi_slice(cells, "HI", 0, 1.0)
+
+
+# ``camera_basis`` and ``projected_column``: the column of a set of cells seen by a camera in any direction (notebook 11)
+def test_camera_basis_and_projected_column():
+    assert np.allclose(camera_basis(0.0, 0.0), [[1, 0, 0], [0, 0, 1], [0, -1, 0]])  # e1 right, e3 up, from the -e2 side
+    for az, el in ((-60.0, 15.0), (37.0, -20.0), (120.0, 80.0)):
+        R = camera_basis(az, el)
+        assert np.allclose(R @ R.T, np.eye(3)) and np.allclose(np.cross(R[0], R[1]), R[2])  # orthonormal, right-handed
+        assert np.isclose(R[0, 2], 0.0)  # the camera orbits e3: its right vector stays horizontal
+    rng = np.random.default_rng(5)
+    pos, atoms, size = rng.uniform(-1.0, 1.0, (500, 3)), rng.lognormal(size=500), rng.uniform(1e-3, 0.2, 500)
+    a, n_pix, half = 0.25, 120, 3.0
+    m = projected_column(pos, atoms, size, camera_basis(30.0, 20.0), half, half, n_pix, a=a)
+    pix_cm = 2 * half / n_pix * a * phys.Mpc_to_cm
+    assert m.shape == (n_pix, n_pix) and np.all(m >= 0)
+    assert np.isclose(m.sum() * pix_cm**2, atoms.sum(), rtol=1e-9)  # every atom in the view, spread over the cells' sizes
+    one = projected_column(np.array([[0.31, 0.7, -0.44]]), [1.0], [1e-3], camera_basis(0.0, 0.0), 1.0, 0.5, 40, a=1.0)
+    assert one.shape == (20, 40) and np.unravel_index(np.argmax(one), one.shape) == (1, 26)  # row: up (e3), column: right (e1)
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -1330,6 +1452,22 @@ def test_the_snapshot_entry_points():
         aH_ref=AH,
     )
     assert len(cm[0]) == ch.cell.size and np.all(cm[0].amp >= 0)
+    cm_new = chord_contributions(  # fake_spectra bee01c8's chords (the matched mode): the whole column, 8/7 of 2aebe44's
+        ch,
+        cells,
+        lya,
+        SnapshotFrame(H.a, AH, path_length=np.full(1, L)),
+        one.direction,
+        one.length,
+        L,
+        chord_quadrature="trapezoid",
+        a_eff=H.a,
+        b_constants="fake_spectra_amu",
+        hubble_flow="linear",
+        aH_ref=AH,
+    )
+    np.testing.assert_allclose(cm_new[0].amp.sum(), 8 / 7 * cm[0].amp.sum(), rtol=1e-12)
+    assert cm_new[0].ngrid.min() >= 16 and cm_new[0].ngrid.max() <= 256
     crs = cx.straight_crossings(one, sel, np.asarray(cells.size_cMpc, dtype=np.float64))
     assert np.isclose(crs.length[crs.cell >= 0].sum(), L, rtol=1e-6)
     rec = modes.midpoint_accuracy_process(snapshot_dir("TNG50-4"), 25, n=2, spacings=(1.0, 4.0), precision="float32")
