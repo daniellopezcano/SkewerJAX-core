@@ -50,9 +50,17 @@
   into ceil(count / tile_size) compact pieces (halved at the median of its wider side, recursively; `stream._bisect`),
   with consecutive ids. The tiles of an n x n lattice with tile_size 4^k (the default 1024) are unchanged; tau does not
   depend on the tiles (`test_tau_of_clustered_skewers_does_not_depend_on_their_tiles`).
-- CI: the fast suite ran out of memory on GitHub's runners (7 GB for a private repository): JAX's caches grew over
-  the session to 7.3 GB. `tests/conftest.py` now clears them after each test file (peak 5.6 GB, run time unchanged).
-  The workflows use the Node 24 majors of their actions (checkout v7, setup-python v7, cache v6, upload-artifact v7).
+- Fix: the Rahmati+13 neutral fraction (`gas_physics.rahmati_neutral_fraction` and the fused `host_physics`) takes the
+  smaller root of its quadratic as 2 alpha / (B + sqrt(B^2 - 4 A alpha)) instead of (B - sqrt(...)) / 2A: the same
+  number, without the cancellation that made small fractions rounding noise (relative errors up to 7e-5 at x_HI
+  1e-6..1e-3, and 0 or 100 % below 1e-6), different from one CPU to another. This failed CI on GitHub
+  (`test_fused_physics_equals_gas_to_cells`: 19 of 20,000 cells 0 against 1e-18), whose CPUs evaluate NumPy's
+  powers with AVX-512 and round differently from numba. Results: unchanged to 7e-11 at x_HI >= 1e-3, i.e. in the
+  star-forming and self-shielded cells where the default and the matched modes use the fit; more accurate in
+  `"rahmati_all"` (every cell).
+- CI: `tests/conftest.py` clears JAX's caches after each test file, so the fast suite peaks at 5.6 GB instead of
+  7.3 GB (GitHub's runners for a private repository have 7 GB); run time unchanged. The workflows use the Node 24
+  majors of their actions (checkout v7, setup-python v7, cache v6, upload-artifact v7).
 - The windowed engine's scatter-add on the GPU (`tau_engine._window_kernel`) casts the contributions to the dtype of
   τ explicitly. With `jax_enable_x64` on and the float32 policy (as in the tests), JAX warned that it will refuse
   the implicit cast; τ is unchanged.

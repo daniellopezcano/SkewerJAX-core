@@ -46,7 +46,7 @@ def _kernels():
         coll = 1.17e-10 * np.sqrt(T) * np.exp(-157809.0 / T) / (1.0 + np.sqrt(T / 1e5))
         A = alpha_A + coll
         B = 2.0 * alpha_A + photo / max(n_H, 1e-300) + coll
-        x = (B - np.sqrt(max(B * B - 4.0 * A * alpha_A, 0.0))) / (2.0 * A)
+        x = 2.0 * alpha_A / (B + np.sqrt(max(B * B - 4.0 * A * alpha_A, 0.0)))  # the stable form of the smaller root
         return min(max(x, 0.0), 1.0)
 
     @numba.njit(nogil=True)

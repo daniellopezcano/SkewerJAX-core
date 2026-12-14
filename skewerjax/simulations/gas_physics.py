@@ -205,7 +205,9 @@ def rahmati_neutral_fraction(n_H, T, redshift: float, *, gamma_uvb: float | None
     fake_spectra ``gas_properties._neutral_fraction`` L92-L99).
 
     The quadratic assumes n_e = n_HII (no helium electrons) and the Hui & Gnedin (1997) case-A
-    recombination rate. ``gamma_uvb`` None takes the FG09 value of Rahmati's table.
+    recombination rate. ``gamma_uvb`` None takes the FG09 value of Rahmati's table. Its root is evaluated in the
+    stable form 2 alpha / (B + sqrt(B^2 - 4 A alpha)): fake_spectra's (B - sqrt(...)) / 2A is the same number to
+    rounding wherever x_HI is not tiny (the dense, self-shielded cells), and only noise where it is.
     """
     xp = _xp(n_H, T)
     n_H, T = _arr(xp, n_H), xp.maximum(_arr(xp, T), 1.0)
@@ -226,7 +228,9 @@ def rahmati_neutral_fraction(n_H, T, redshift: float, *, gamma_uvb: float | None
     coll = 1.17e-10 * xp.sqrt(T) * xp.exp(-157809.0 / T) / (1.0 + xp.sqrt(T / 1e5))
     A = alpha_A + coll
     B = 2.0 * alpha_A + photo / xp.maximum(n_H, 1e-300) + coll
-    return xp.clip((B - xp.sqrt(xp.maximum(B * B - 4.0 * A * alpha_A, 0.0))) / (2.0 * A), 0.0, 1.0)
+    # the smaller root (B - sqrt(B^2 - 4 A alpha)) / 2A, written as 2 alpha / (B + sqrt(...)): the same value, without the
+    # cancellation that left tiny fractions (B^2 >> 4 A alpha) as 0 or rounding noise, different from one CPU to another
+    return xp.clip(2.0 * alpha_A / (B + xp.sqrt(xp.maximum(B * B - 4.0 * A * alpha_A, 0.0))), 0.0, 1.0)
 
 
 def arepo_equilibrium_neutral_fraction(n_H, T, n_e, gamma_HI: float, shielding=1.0):

@@ -10,8 +10,8 @@
   ``-m "not slow"`` of ``pyproject.toml``;
 * ``--figures`` (or ``SKEWERJAX_TEST_FIGURES=1``): the physics tests save their diagnostic figures in
   ``tests/_figures/<run>/`` (``diagnostic_figures``); off by default, and no test's outcome depends on it;
-* JAX's caches (compiled functions, and the arrays they hold) are cleared after each test file: without it the
-  fast suite grows to 7.3 GB, more than the 7 GB of GitHub's runners for private repositories (5.6 GB with it).
+* JAX's caches (compiled functions, and the arrays they hold) are cleared after each test file: the fast suite then
+  peaks at 5.6 GB instead of 7.3 GB, within the 7 GB of GitHub's runners for private repositories.
 """
 
 import gc

@@ -204,7 +204,7 @@ by side:
 | job | what it runs | time (*Status* below) |
 |---|---|---|
 | `lint` | `pre-commit run --all-files`: the hooks below on every file | ~10 s (+ the hooks' first install, cached) |
-| `tests (float32)`, `tests (float64)` | `pip install -e ".[dev]"`; `python tests/check.py` (float32 only; its TNG step skips); `pytest -m "not slow and not tng and not gpu and not mpi" --figures`: 236 tests, with `SKEWERJAX_PRECISION` set by the matrix; the diagnostic figures are uploaded as the artifact `test-figures-<precision>` (14 days) | ~5 min each |
+| `tests (float32)`, `tests (float64)` | `pip install -e ".[dev]"`; `python tests/check.py` (float32 only; its TNG step skips); `pytest -m "not slow and not tng and not gpu and not mpi" --figures`: 236 tests, with `SKEWERJAX_PRECISION` set by the matrix; the diagnostic figures are uploaded as the artifact `test-figures-<precision>` (14 days) | ~12 min each (11 min of pytest) |
 | `mpi` | `pip install -e ".[dev,mpi]" openmpi==5.0.11` (mpi4py and Open MPI from PyPI, the versions of `environment.yml`); `pytest -m "mpi and not tng and not gpu" --figures` (the toy-snapshot MPI test: 1 and 2 ranks); `mpirun -n 2 python scripts/cluster/validate_parallel.py --setting mpi-cpu --toy`; artifact `mpi-figures-and-record` | ~1.5 min |
 
 A newer push to the same branch cancels the run in progress; the workflow can only read the repository
@@ -235,9 +235,8 @@ pytest -m "mpi and not tng and not gpu"                  # mpi
 mpirun -n 2 --oversubscribe python scripts/cluster/validate_parallel.py --setting mpi-cpu --toy
 ```
 
-**Status.** `ci.yml` runs on GitHub. The times above were measured before the first push, on a copy of the
-committed files in fresh venvs (the install commands above), each job pinned to 4 cores (`taskset`) in a bare
-environment (`env -i`: no conda, no GPU, no data); GitHub's 2-core runners take longer. Both workflow files pass the
+**Status.** `ci.yml` runs on GitHub; the time of the `tests` jobs is GitHub's. On 4 cores of a workstation the same
+pytest step takes about 5 min (a copy of the committed files in a fresh venv, `env -i`: no conda, no GPU, no data). Both workflow files pass the
 `check-github-workflows` hook (GitHub's schema); `full.yml` has not run yet, since it needs a registered self-hosted
 runner.
 
