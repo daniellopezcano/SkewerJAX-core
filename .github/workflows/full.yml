@@ -46,8 +46,8 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       XLA_PYTHON_CLIENT_PREALLOCATE: "false" # several processes (MPI ranks, notebooks) may share the GPU
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: A fresh environment (the package with every extra, Open MPI from PyPI)
@@ -92,7 +92,7 @@ jobs:
           done
       - name: Keep the figures and the validation record
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: full-checks-figures
           path: |

@@ -9,9 +9,12 @@
   lacks are skipped with the reason (``MARKER_REQUIREMENTS``); ``slow`` tests are deselected by the default
   ``-m "not slow"`` of ``pyproject.toml``;
 * ``--figures`` (or ``SKEWERJAX_TEST_FIGURES=1``): the physics tests save their diagnostic figures in
-  ``tests/_figures/<run>/`` (``diagnostic_figures``); off by default, and no test's outcome depends on it.
+  ``tests/_figures/<run>/`` (``diagnostic_figures``); off by default, and no test's outcome depends on it;
+* JAX's caches (compiled functions, and the arrays they hold) are cleared after each test file: without it the
+  fast suite grows to 7.3 GB, more than the 7 GB of GitHub's runners for private repositories (5.6 GB with it).
 """
 
+import gc
 import logging
 import os
 from functools import cache
@@ -81,6 +84,12 @@ def pytest_terminal_summary(terminalreporter):
 
     for line in diagnostic_figures.summary():
         terminalreporter.write_line(line)
+
+
+def pytest_runtest_teardown(item, nextitem):
+    if nextitem is None or nextitem.module is not item.module:  # the last test of a file
+        jax.clear_caches()
+        gc.collect()
 
 
 def pytest_collection_modifyitems(config, items):

@@ -197,7 +197,9 @@ Python bindings. **Not tested here:** a run across several nodes, `srun` and `sb
 Two workflows in `.github/workflows/`.
 
 **`ci.yml`, on every push and pull request** (and by hand), on GitHub's `ubuntu-latest` runners: no snapshots
-(`SKEWERJAX_DATA=/nonexistent`), no GPU (`JAX_PLATFORMS=cpu`), 4 cores. Three jobs side by side:
+(`SKEWERJAX_DATA=/nonexistent`), no GPU (`JAX_PLATFORMS=cpu`); for a private repository, 2 cores and 7 GB of memory
+(the fast suite peaks at about 5.6 GB, since `conftest.py` clears JAX's caches after each test file). Three jobs side
+by side:
 
 | job | what it runs | time (*Status* below) |
 |---|---|---|
@@ -235,7 +237,7 @@ mpirun -n 2 --oversubscribe python scripts/cluster/validate_parallel.py --settin
 
 **Status.** `ci.yml` runs on GitHub. The times above were measured before the first push, on a copy of the
 committed files in fresh venvs (the install commands above), each job pinned to 4 cores (`taskset`) in a bare
-environment (`env -i`: no conda, no GPU, no data); GitHub's runners are somewhat slower. Both workflow files pass the
+environment (`env -i`: no conda, no GPU, no data); GitHub's 2-core runners take longer. Both workflow files pass the
 `check-github-workflows` hook (GitHub's schema); `full.yml` has not run yet, since it needs a registered self-hosted
 runner.
 

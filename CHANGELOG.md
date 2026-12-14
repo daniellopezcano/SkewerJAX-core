@@ -50,6 +50,9 @@
   into ceil(count / tile_size) compact pieces (halved at the median of its wider side, recursively; `stream._bisect`),
   with consecutive ids. The tiles of an n x n lattice with tile_size 4^k (the default 1024) are unchanged; tau does not
   depend on the tiles (`test_tau_of_clustered_skewers_does_not_depend_on_their_tiles`).
+- CI: the fast suite ran out of memory on GitHub's runners (7 GB for a private repository): JAX's caches grew over
+  the session to 7.3 GB. `tests/conftest.py` now clears them after each test file (peak 5.6 GB, run time unchanged).
+  The workflows use the Node 24 majors of their actions (checkout v7, setup-python v7, cache v6, upload-artifact v7).
 - The windowed engine's scatter-add on the GPU (`tau_engine._window_kernel`) casts the contributions to the dtype of
   τ explicitly. With `jax_enable_x64` on and the float32 policy (as in the tests), JAX warned that it will refuse
   the implicit cast; τ is unchanged.
