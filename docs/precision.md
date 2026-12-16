@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="skewerjax_icons/skewerjax-sticker-1024.png" alt="SkewerJAX" align="right" width="80"></a>
+
 # Precision: float32 by default
 
 SkewerJAX computes in **float32 by default** and in float64 on request, for validation:

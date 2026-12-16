@@ -11,8 +11,8 @@ pip-wheel-metadata/
 # notebooks: checkpoints, and executed copies written next to them (the notebooks are committed with outputs cleared)
 .ipynb_checkpoints/
 *.nbconvert.ipynb
-# what the notebooks write (the frames and the GIF of notebook 11)
-notebooks/_outputs/
+# the figures the notebooks save, one folder per notebook (notebook 11: also its frames and GIF)
+notebooks/figures/
 
 # tools: caches and reports
 .pytest_cache/

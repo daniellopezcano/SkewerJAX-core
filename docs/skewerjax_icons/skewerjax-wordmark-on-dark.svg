@@ -1,0 +1,8 @@
+<svg viewBox="-76 0 1352 250" width="1352" height="250" xmlns="http://www.w3.org/2000/svg">
+  <defs><mask id="m" maskUnits="userSpaceOnUse" x="-60" y="0" width="1320" height="250">
+    <rect x="-60" y="0" width="1320" height="250" fill="white"/>
+    <text x="600.0" y="155.0" text-anchor="middle" font-family="SG" font-weight="600" font-size="200" letter-spacing="10.0" fill="black" stroke="black" stroke-width="10.0" stroke-linejoin="round">SkewerJAX</text></mask></defs>
+  <line x1="-60" y1="101.0" x2="1240.0" y2="101.0" stroke="#3CCBFF" stroke-width="4.0" mask="url(#m)"/>
+  <path d="M1236.0 91.4 L1260.0 101.0 L1236.0 110.6 Z" fill="#3CCBFF"/>
+  <text x="600.0" y="155.0" text-anchor="middle" font-family="SG" font-weight="600" font-size="200" letter-spacing="10.0" fill="#EEF2F8">Skewer<tspan fill="#3CCBFF">JAX</tspan></text>
+</svg>

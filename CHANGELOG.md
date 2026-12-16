@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `docs/skewerjax_icons/`: the banner, wordmark and logo of SkewerJAX. The README opens with the banner (light or dark,
+  after the reader's theme) and links to its sections; the pages of `docs/` carry the logo, which leads back to the README.
+- The notebooks save their figures as `notebooks/figures/<notebook>/<number>_<name>.png` (ignored by git), numbered in
+  the order they appear: `plotting.figure_saver(notebook)` gives the `show_figure(name)` that replaces `plt.show()`
+  (`save=False`: only displayed). Notebook 11 writes its frames and GIF there too (was `notebooks/_outputs/`).
 - `LICENSE`: the standard MIT text ("to whom the Software is furnished" was missing). References to notebooks follow their
   present numbers: SkewerJAX-stats 01-04 (were 08-11), SkewerJAX-fake_spectra 2 (was 12), and `09_pipeline_matched` in
   notebook 07; those to notebooks that no longer exist are gone.
@@ -43,7 +48,7 @@
   z = 3 (through the centre, at R200 and at 2 R200: a DLA, a Lyman-limit system and a partial one), with the H I around
   the halo seen by a camera that orbits it and, below, the flux each sightline has absorbed so far
   (`tau_by_path_bins`, summed from the far end as the light travels); it writes the frames (PNG) and a GIF to
-  `notebooks/_outputs/11_halo_sightlines/` (ignored by git). Behind it: `simulations.camera_basis` and
+  `notebooks/figures/11_halo_sightlines/` (ignored by git). Behind it: `simulations.camera_basis` and
   `simulations.projected_column` (the column density of a set of cells seen by a camera in any direction, every cell
   spread by a Gaussian of its own size), `plotting.plot_halo_sightlines` (one frame) and `plotting.column_cmap`.
 - `stream.tile_skewers` never puts more than `tile_size` skewers in a tile. Its G x G grid is sized for skewers over

@@ -1,4 +1,19 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/skewerjax_icons/skewerjax-readme-banner-dark.png">
+  <img alt="SkewerJAX: the name threaded on a sightline, above the Lyman-alpha forest it absorbs" src="docs/skewerjax_icons/skewerjax-readme-banner-light.png" width="100%">
+</picture>
+
 # SkewerJAX-core
+
+<p align="center">
+  <b>Absorption along skewers, in JAX.</b> <i>Read the universe one line at a time.</i><br>
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#notebooks">Notebooks</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#pipeline">Pipeline</a> ·
+  <a href="#references">References</a>
+</p>
 
 SkewerJAX computes the optical depth τ(v) and the transmitted flux F = e^{−τ} of the Lyman-α forest and of metal lines
 (Si III λ1206, Si II λ1193 and λ1190, and any other transition of its line table, any number at once) along arbitrary
@@ -84,7 +99,7 @@ tau = stream.snapshot_optical_depth(reader, bundle, v, lines)  # rank 0: tau (N_
 ## How to verify
 
 Three kinds of check (`docs/testing.md` explains each test, its reference and tolerance, and how to run everything):
-`tests/check.py`, a 30-second smoke test of the install and the whole chain; the pytest suite (`tests/test_*.py`, 256
+`tests/check.py`, a 30-second smoke test of the install and the whole chain; the pytest suite (`tests/test_*.py`, 257
 tests), which checks every stage against closed forms, brute-force references and fake_spectra's rules, in float32
 and float64 (markers `slow`, `tng`: needs the TNG50-4 snapshots, `gpu`, `mpi`: several MPI ranks on localhost); and
 `scripts/cluster/validate_parallel.py`, which checks the MPI settings across the nodes of a cluster.
@@ -132,7 +147,9 @@ run; the folder is ignored by git). Off by default; no test passes or fails diff
 ## Notebooks
 
 Run from `notebooks/` with the kernel `sjx-core`, starting with `00_quickstart`. Runtimes measured headless on an
-i9-13900KF (32 threads), CPU.
+i9-13900KF (32 threads), CPU. Each notebook saves its figures as PNG files in `notebooks/figures/<notebook>/`, numbered
+in the order they appear (e.g. `figures/07_pipeline_stream/05_reach_test.png`); git ignores the folder, and
+`figure_saver(..., save=False)` in the first code cell of a notebook turns the saving off.
 
 | notebook | what it demonstrates | runtime | data | parent in SkewerJAX |
 |---|---|---:|---|---|
@@ -144,7 +161,7 @@ i9-13900KF (32 threads), CPU.
 | `05_simulation_outputs` | the snapshot reader, the selection, the per-cell gas physics, the snapshot as `Cells` | 6 s | TNG50-4 | 05_simulation_outputs |
 | `06_voigt_and_line_profiles` | the Voigt modes (Harris, ExoJAX) and the line profiles | 6 s | — | 06_voigt_and_line_profiles |
 | `10_visualizations` | one TNG50-4 skewer step by step: the outputs, the cells crossed, the fields, the profiles, τ and F by stretch, the frames | 15 s | TNG50-4 | 00_quickstart_step_by_step (§1–5) |
-| `11_halo_sightlines` | an animation (GIF): three Lyα sightlines through the most massive halo of TNG50-2 at z = 3 (through the centre, at R200 and at 2 R200), the H I around it seen by a camera that orbits the halo, and the flux each sightline absorbs as the light crosses it: a DLA, a Lyman-limit system and a partial one; the frames (PNG) and the GIF go to `notebooks/_outputs/` | 3.5 min | TNG50-2 (snapshot 25 and its group catalogue) | — |
+| `11_halo_sightlines` | an animation (GIF): three Lyα sightlines through the most massive halo of TNG50-2 at z = 3 (through the centre, at R200 and at 2 R200), the H I around it seen by a camera that orbits the halo, and the flux each sightline absorbs as the light crosses it: a DLA, a Lyman-limit system and a partial one; the frames (PNG) and the GIF go to `notebooks/figures/11_halo_sightlines/` | 3.5 min | TNG50-2 (snapshot 25 and its group catalogue) | — |
 | `07_pipeline_stream` | the stream pipeline step by step (straight skewers along an axis): the plan, host and device, the inputs and the exact line centre, buckets and tiles, the pass and the reach test, the gas physics, the store, candidates and the lower envelope, the cells in 3D, the contributions of one skewer derived from the exact integral, the integrated profile, windows and far wings by FFT on the pixels, the sum, the periodic wrap on the pixels, the spectra in three frames | 45 s | TNG50-4 | — |
 | `08_pipeline_gather` | the same sections, gather pipeline (oblique straight skewers, curved paths): the k-d tree and the grid of distance bounds, the selection step by step, all cells at once, the dual-segment pieces for every skewer (what changes from the crossings, and by how much), the Voronoi cells and the pieces in 3D, their contributions and sum, the wrap on the ring, the spectra | 30 s | TNG50-4 | — |
 | `09_pipeline_matched` | the same sections, matched pipeline (fake_spectra's calculation on the stream route): the snapshot frame, the matched gas physics, spheres and chords, the sum derived from the spheres (quadrature, one contribution per chord, pixel average, walk), the per-cell engine and its walk on the pixels, the periodic wrap, the spectrum; the two versions of fake_spectra (matched: bee01c8, matched_v0: 2aebe44) at each stage where they differ, and their spectra | 80 s | TNG50-4 | — |
@@ -186,10 +203,12 @@ flowchart LR
 ```
 SkewerJAX-core/
   skewerjax/          the package (below)
-  notebooks/          the notebooks 00-11 (outputs cleared; the table above); _outputs/: what they write (not versioned)
+  notebooks/          the notebooks 00-11 (outputs cleared; the table above); figures/<notebook>/: the figures they
+                      save (not versioned)
   tests/              check.py, the pytest suite, its helpers, the MPI tests' worker and the diagnostic figures
                       (pytest --figures: tests/_figures/, not versioned) (docs/testing.md)
-  docs/               performance.md, precision.md, testing.md (the table above)
+  docs/               performance.md, precision.md, testing.md (the table above); skewerjax_icons/: the banner, the
+                      wordmark and the logo, for light and dark backgrounds
   scripts/cluster/    validate_parallel.py: the MPI settings across nodes against one process; job templates for
                       SLURM (CPU, GPU) and HTCondor (parallel universe, or one machine per ordinary job)
   .github/workflows/  ci.yml: the hooks, check.py, the fast tests (float32, float64) and MPI on a toy snapshot, on

@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="skewerjax_icons/skewerjax-sticker-1024.png" alt="SkewerJAX" align="right" width="80"></a>
+
 # Performance: how SkewerJAX computes many spectra fast
 
 This document explains the design that makes SkewerJAX fast: what each part of the code does, why it is fast, what it

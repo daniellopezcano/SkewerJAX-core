@@ -6,7 +6,8 @@ under every line). Both use Paul Tol's colour-blind-safe "bright" qualitative sc
 ``colorsets["bright"]``; vendored below with identical values when the package is not installed) in the same order, and
 Tol's sequential / diverging colour maps: only the background, the foreground (``FG``, ``BG``) and the direction of the
 sequential maps (low values merge with the background) change. ``use_style`` also sets minimum font sizes for every kind
-of text (``FONT_MIN``); ``use_backend()`` picks the interactive backend (ipympl) in a live notebook and inline otherwise.
+of text (``FONT_MIN``); ``use_backend()`` picks the interactive backend (ipympl) in a live notebook and inline otherwise;
+``figure_saver(notebook)`` gives the ``show_figure(name)`` that saves every figure of a notebook and displays it.
 Every colour of a quantity or line comes from ``ENTITY_COLORS`` (a fixed assignment, the same in every notebook) and
 every unit-carrying label from ``LABELS``. Import ``FG``, ``BG`` after ``use_style`` (they follow the style).
 
@@ -506,6 +507,30 @@ def use_backend(interactive: bool | None = None) -> str:
             pass
     ip.run_line_magic("matplotlib", "inline")
     return "inline"
+
+
+def figure_saver(notebook: str, *, save: bool = True, folder="figures", dpi: float | None = None):
+    """The ``show_figure`` of a notebook: after ``show_figure = figure_saver("07_pipeline_stream")``,
+    ``show_figure("05_reach_test")`` in place of ``plt.show()`` saves the current figure as
+    ``figures/07_pipeline_stream/05_reach_test.png`` and displays it.
+
+    notebook : the name of the notebook, and of its subfolder (``show_figure.folder``, made with the first figure).
+    save : False only displays the figures.
+    folder : the folder of every notebook's figures, relative to the working directory (``notebooks/``; git ignores it).
+    dpi : default ``savefig.dpi`` of the style (150).
+    """
+    from pathlib import Path
+
+    def show_figure(name: str):
+        if save:
+            if not plt.get_fignums():
+                raise RuntimeError(f"no open figure to save as {name!r}: call show_figure(name) in the cell that draws it.")
+            show_figure.folder.mkdir(parents=True, exist_ok=True)
+            plt.gcf().savefig(show_figure.folder / f"{name}.png", dpi=dpi, bbox_inches="tight")
+        plt.show()
+
+    show_figure.folder = Path(folder) / notebook
+    return show_figure
 
 
 def tol_cmap(name: str = "iridescent", reverse: bool = False):

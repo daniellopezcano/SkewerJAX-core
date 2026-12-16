@@ -111,6 +111,22 @@ def test_palette_fonts_and_backend():
     assert pl.use_backend() == matplotlib.get_backend()  # outside IPython: unchanged
 
 
+def test_figure_saver(tmp_path, monkeypatch):
+    """``show_figure(name)`` saves the current figure in the notebook's folder and displays it; ``save=False`` only displays."""
+    shown = []
+    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.gcf().number))
+    plt.close("all")
+    show = pl.figure_saver("nb", folder=tmp_path)
+    with pytest.raises(RuntimeError, match="no open figure"):
+        show("01_nothing")
+    fig = plt.figure()
+    show("01_a_figure")
+    pl.figure_saver("off", save=False, folder=tmp_path)("01_a_figure")
+    assert shown == [fig.number] * 2
+    assert [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.png")] == ["nb/01_a_figure.png"]
+    plt.close(fig)
+
+
 def test_fifth_pass_figures():
     t = np.linspace(0, 1, 12)
     pts = np.stack([np.cos(3 * t), np.sin(3 * t), t], -1)
@@ -725,8 +741,10 @@ def test_the_notebooks_markdown_math():
 
 
 def test_the_notebooks_are_clean():
-    """Every notebook is committed with its outputs cleared and runs on this repository's kernel."""
+    """Every notebook is committed with its outputs cleared, runs on this repository's kernel and saves every figure
+    in its own folder, numbered in the order of the notebook (``plotting.figure_saver``)."""
     import json
+    import re
 
     for p in sorted((REPO / "notebooks").glob("*.ipynb")):
         nb = json.loads(p.read_text())
@@ -734,6 +752,10 @@ def test_the_notebooks_are_clean():
         for c in nb["cells"]:
             if c["cell_type"] == "code":
                 assert c["outputs"] == [] and c["execution_count"] is None, (p.name, c.get("id"))
+        code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
+        numbers = [int(i) for i in re.findall(r'\bshow_figure\(f?"(\d\d)_', code)]
+        assert f'figure_saver("{p.stem}")' in code and "plt.show(" not in code, p.name
+        assert numbers == list(range(1, len(re.findall(r"\bshow_figure\((?!name\))", code)) + 1)), p.name
 
 
 # ----------------------------------------------------------------------------------------------------
