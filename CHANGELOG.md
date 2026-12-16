@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `LICENSE`: the standard MIT text ("to whom the Software is furnished" was missing). References to notebooks follow their
+  present numbers: SkewerJAX-stats 01-04 (were 08-11), SkewerJAX-fake_spectra 2 (was 12), and `09_pipeline_matched` in
+  notebook 07; those to notebooks that no longer exist are gone.
 - The matched mode follows fake_spectra bee01c8 (the head of its pull request 77), and the earlier one stays available
   as `"matched_v0"` (fake_spectra 2aebe44), so that earlier results remain reproducible. `simulations.modes`:
   `MODES = ("default", "matched", "matched_v0")`, `FAKE_SPECTRA` (the commit of each), `FAKE_SPECTRA_CHANGES` (each

@@ -16,7 +16,7 @@ The defaults of both are SkewerJAX's (the physically most accurate choices); eve
 named option. Periodicity is not one of them: a periodic spectrum is the opt-in ``velocity_period`` of
 ``core.compute_optical_depth``, which ``tau`` and ``optical_depth`` pass through (default: none).
 fake_spectra's choices are options of the functions they belong to (``snapshot_cells.gas_to_cells``,
-``core.absorbers.cell_pieces``, ``core.compute_optical_depth``); SkewerJAX-fake_spectra, notebook 12, compares them with fake_spectra itself.
+``core.absorbers.cell_pieces``, ``core.compute_optical_depth``); SkewerJAX-fake_spectra, notebook 2, compares them with fake_spectra itself.
 """
 
 from __future__ import annotations

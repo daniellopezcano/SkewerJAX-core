@@ -104,7 +104,7 @@ def ramp_pieces(n_skewers: int = 7, L: float = 1e-3):
 # ---------------------------------------------------------------------- toy boxes along skewers (test-only fixtures)
 def toy_tau(boxes, i, columns, points_per_cell: int, n_pix: int, *, fields=None, batch: int = 256, line_ids=None, **opts) -> dict:
     """tau (N_lines, N_sk, n_pix) of the lines ``line_ids`` (default ``simulations.LINE_IDS``) along skewers through the cell ``columns`` of realisation i of a
-    ``ToyBoxes``, by the explicit pipeline of SkewerJAX-stats, notebook 10: ``SkewerBundle(lattice_points)`` in the exact frame (z at
+    ``ToyBoxes``, by the explicit pipeline of SkewerJAX-stats, notebook 02: ``SkewerBundle(lattice_points)`` in the exact frame (z at
     y = 0) -> ``cell_pieces`` -> ``compute_optical_depth`` (periodic over one box, both lines on the Lya axis);
     ``opts``: a_eff, detuning, hubble_flow, aH_ref. ``fields``: the gas instead of ``boxes.fields(i)``. Returns
     dict(tau, v, period, dv, a_pix (the scale factor of the pixels), bundle (of the first batch), resolution

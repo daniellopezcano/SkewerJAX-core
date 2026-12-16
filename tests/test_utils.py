@@ -274,7 +274,7 @@ def test_deposition_figures_on_voronoi_cells():
 
 
 def test_quickstart_and_tutorial_figures():
-    """The figure functions of notebooks 00, 00_step_by_step and 04 on toy inputs, and the small helpers (custom panel labels, the
+    """The figure functions of a toy box and of notebooks 04 and 10 on toy inputs, and the small helpers (custom panel labels, the
     shading outside a velocity window)."""
     import jax
 

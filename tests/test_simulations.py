@@ -230,7 +230,7 @@ def test_grf_kaiser_fog():
 
 
 # ----------------------------------------------------------------------------------------------------
-# The toy boxes of notebooks 08 and 10 (``simulations.ToyBoxes``) on a small grid: realisations regenerated from their
+# The toy boxes of SkewerJAX-stats, notebooks 01 and 02 (``simulations.ToyBoxes``), on a small grid: realisations regenerated from their
 BOXES = ToyBoxes(box_cMpc=8.0, n_cells=16, n_real=3, bao_ratio=1e-3)  # below R_max of this grid
 STRIDE, P, N_PIX = (4, 4), 80, 64  # 16 skewers; cells of 40 km/s: pieces of W = 0.5 km/s
 

@@ -2,7 +2,7 @@
 
 Toy fields: ``grf`` (``PowerLawGRF``, Gaussian random fields with optional anisotropy and BAO), ``toy_cells``
 (``grf_cells``: the realisation on the cells of its grid, cubes centred on the nodes) and ``toy_boxes`` (``ToyBoxes``: many
-realisations regenerated from their seeds and their gas, recomputed at every call; SkewerJAX-stats, notebooks 08 and 10). The skewers
+realisations regenerated from their seeds and their gas, recomputed at every call; SkewerJAX-stats, notebooks 01 and 02). The skewers
 through them are ``skewerjax.core`` (``lattice_columns``, ``lattice_points``) and their statistics are SkewerJAX-stats.
 
 Snapshots: read hydro (or FGPA-painted N-body) snapshots and turn them into the gas cells of the core. Layers:

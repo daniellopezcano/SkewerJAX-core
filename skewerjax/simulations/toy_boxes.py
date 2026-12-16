@@ -1,4 +1,4 @@
-"""Toy boxes (SkewerJAX-stats, notebooks 08 and 10): periodic 3D Gaussian fields of known spectrum and their gas, regenerated from their
+"""Toy boxes (SkewerJAX-stats, notebooks 01 and 02): periodic 3D Gaussian fields of known spectrum and their gas, regenerated from their
 seeds whenever they are needed: nothing is stored, every call recomputes.
 
 ``ToyBoxes``: the configuration and realisation i, regenerated from its seed ``base_seed + i`` (``delta``, ``fields``,
@@ -37,7 +37,7 @@ VELOCITY_MODES = ("zero", "linear")  # ToyBoxes.velocity
 
 @dataclass(frozen=True)
 class ToyBoxes:
-    """The toy boxes of SkewerJAX-stats, notebooks 08 and 10: ``n_real`` periodic cubes of side ``box_cMpc`` on ``n_cells``^3 grids.
+    """The toy boxes of SkewerJAX-stats, notebooks 01 and 02: ``n_real`` periodic cubes of side ``box_cMpc`` on ``n_cells``^3 grids.
 
     Spectrum: P(k) = A_s (k / k_0)^(n_s - 1) + A_bao W(k), isotropic (``PowerLawGRF`` with A_bao = bao_ratio A_s,
     r_bao, sigma_bao [cMpc]): ``bao_ratio`` = R_bao is the height of the BAO bump in xi in units of A_s [cMpc^-3], and
@@ -47,7 +47,7 @@ class ToyBoxes:
     docstring, with n_bar_HI [comoving cm^-3], ``metal_to_hi`` = {species X: r_X} (default ``METAL_TO_HI``; every species
     of the lines of a ``LineBundle`` but HI needs its ratio), T0 [K], ``gamma_minus_1``. ``z`` and ``Omega_m``
     (a flat cosmology, H0 = ``phys.H0_km_s_mpc``: ``cosmology``, ``aH``) set a(z) H(z), the Hubble flow of skewers through
-    the boxes (``core.lattice_points``): in SkewerJAX-stats, notebook 10, they are in the exact frame, ``z`` at y = 0 (their first point,
+    the boxes (``core.lattice_points``): in SkewerJAX-stats, notebook 02, they are in the exact frame, ``z`` at y = 0 (their first point,
     a0 = 1 / (1 + z)), a(y) decreasing along y from the cosmology (Delta ln a = v_per / c over one box), wrapped as
     periodic by ``velocity_period=True``.
     Realisation i is ``grf().sample(jax.random.PRNGKey(base_seed + i))``.

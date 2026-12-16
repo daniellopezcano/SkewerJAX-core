@@ -1032,15 +1032,15 @@ def plot_tau_buildup(ax_gas, ax_tau, s_edges, s, n, v, tau_bins, *, colors=None,
     return cols
 
 
-# --------------------------------------------------------------------------- the quickstarts (a toy box; notebook 00)
+# --------------------------------------------------------------------------- a toy box
 def plot_toy_box(
     cells, skewers, lines, v, F, stats=None, *, skewer: int = 0, axis: int = 1, ref_label: str = "Lya", figsize=None
 ):
-    """A toy box in one figure (SkewerJAX-stats, notebook 00_quickstart_statistics): (a) the comoving density of every
+    """A toy box in one figure: (a) the comoving density of every
     species along one skewer (the deposited column per unit length of each dual segment, ``core.deposit`` +
     ``core.segment_fields``), against its coordinate ``axis``; (b) the flux of every line (``F``: (N_lines, N_sk, N_v)) and their product; with ``stats``, (c) k P1D / pi
     of the total overflux and of the reference line alone (``stats``: ``skewerjax_stats.OverfluxStatistics1D`` after
-    ``compute_p1d``, labels ``ref_label``; SkewerJAX-stats, notebook 00_quickstart_statistics). ``figsize``: (22, 6)
+    ``compute_p1d``, labels ``ref_label``). ``figsize``: (22, 6)
     with ``stats``, (15, 6) without. Returns (fig, axs)."""
     import jax.numpy as jnp
 
@@ -1676,8 +1676,7 @@ def plot_cylinder(
     fig=None,
     figsize=(22, 13),
 ):
-    """The gas around a skewer wrapped in a cylinder, and the flux it has absorbed so far (notebook
-    00_quickstart_step_by_step).
+    """The gas around a skewer wrapped in a cylinder, and the flux it has absorbed so far (notebook 10).
 
     s (N,) path coordinate along the skewer [cMpc] (the cylinder axis).
     profiles : {label: (y (N,), colour)} quantities along the skewer (e.g. the ion densities, log-scaled for display),

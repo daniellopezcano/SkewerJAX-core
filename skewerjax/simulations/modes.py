@@ -21,8 +21,7 @@ midpoint option against the integrated crossings.
 on x, z = (i + 1/2) L / n by default (the centres of the squares of the lattice), or with ``offset=0`` on x, z = i L / n,
 so that every grid holds the coarser ones and the reference skewer (L/4, L/4) (``reference_index``) belongs to every grid
 with n a multiple of 4. ``midpoint_accuracy`` measures the error and the cost of the midpoint
-option on sampled pieces against the integrated crossings (SkewerJAX-fake_spectra, notebook 14,
-block C2).
+option on sampled pieces against the integrated crossings.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ import numpy as np
 
 LINE_IDS = ("HI-LyA", "SiIII-1206")
 AXIS = 2  # the skewers along y (fake_spectra's axis 2)
-REFERENCE = (0.25, 0.25)  # the reference skewer (x, z) / L (SkewerJAX-fake_spectra, notebook 12)
+REFERENCE = (0.25, 0.25)  # the reference skewer (x, z) / L (``reference_index``)
 MODES = ("default", "matched", "matched_v0")
 FAKE_SPECTRA = {"matched": "bee01c8", "matched_v0": "2aebe44"}  # the fake_spectra commit each matched mode follows
 FAKE_SPECTRA_CHANGES = {  # option: (2aebe44's value, bee01c8's value): what fake_spectra's PR 77 changed

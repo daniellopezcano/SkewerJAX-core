@@ -3,7 +3,7 @@
 Everything here is a pure function of per-cell arrays (jit / vmap / grad friendly), except the
 reading of tables from disk.
 
-Conventions and choices (the fake_spectra choices are options, SkewerJAX-fake_spectra, notebook 12, compares them with fake_spectra itself):
+Conventions and choices (the fake_spectra choices are options, SkewerJAX-fake_spectra, notebook 2, compares them with fake_spectra itself):
 
 * **Mass unit.** n_X = rho X_X / (A_X m_u), with A_X the standard atomic weight
   (``lines_table.dat``) and m_u = 1.66053906660e-24 g the atomic mass unit (default,
